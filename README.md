@@ -19,10 +19,6 @@ A conversational AI app inspired by OpenAI's GPT-3 language model, built with Cr
 
 ## Setup
 
-1. Clone the repository
-
-```
-git clone https://gitlab.cc-asp.fraunhofer.de/vocoreg/eis-repos/csv-demonstrator.git
 ```
 
 2. Install client dependencies
