@@ -14,6 +14,12 @@ const NavbarMenu = () => {
   const location = useLocation();
   const [selectedModel, setSelectedModel] = useState(localStorage.getItem('selectedModel') || '');
   const [models, setModels] = useState([]);
+  // Multi-agent design used by the backend: central supervisor, or a swarm with handoffs.
+  const [mode, setMode] = useState(localStorage.getItem('agentMode') || 'supervisor');
+  const handleModeChange = (e) => {
+    setMode(e.target.value);
+    localStorage.setItem('agentMode', e.target.value);
+  };
   const isActive = (path) => {
     return location.pathname === path;
   };
@@ -68,6 +74,11 @@ const NavbarMenu = () => {
                   {models.map((m) => (
                     <option key={m} value={m}>{m}</option>
                   ))}
+                </Form.Select>
+                <Form.Label className="mb-0 ms-3 me-2" htmlFor="modeSelect">Agents:</Form.Label>
+                <Form.Select id="modeSelect" aria-label="Select multi-agent design" value={mode} onChange={handleModeChange}>
+                  <option value="supervisor">Supervisor</option>
+                  <option value="swarm">Swarm</option>
                 </Form.Select>
               </Form.Group>
               }

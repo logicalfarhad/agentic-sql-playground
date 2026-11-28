@@ -1,8 +1,10 @@
+import json
 from collections.abc import Iterable
 
 import pytest
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
+from langchain_core.runnables import RunnableLambda
 
 
 class ScriptedChatModel(GenericFakeChatModel):
@@ -15,6 +17,10 @@ class ScriptedChatModel(GenericFakeChatModel):
 
     def bind_tools(self, tools, **kwargs):
         return self
+
+    def with_structured_output(self, schema, **kwargs):
+        # The next scripted message's text is the JSON the "LLM" returns.
+        return RunnableLambda(lambda x: schema.model_validate_json(self.invoke(x).text))
 
 
 def scripted(*messages: AIMessage) -> ScriptedChatModel:
@@ -31,3 +37,13 @@ def make_model():
         return scripted(*messages)
 
     return _make
+
+
+def route(next_: str) -> AIMessage:
+    """A scripted supervisor decision."""
+    return AIMessage(json.dumps({"next": next_, "reason": "test"}))
+
+
+def via_sql(*messages: AIMessage) -> list[AIMessage]:
+    """One turn that the supervisor sends to the SQL agent and then finishes."""
+    return [route("sql_agent"), *messages, route("FINISH")]

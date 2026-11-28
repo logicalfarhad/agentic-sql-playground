@@ -3,7 +3,7 @@ from langchain_core.messages import AIMessage
 
 from app import main
 from app.main import app
-from tests.conftest import tool_call
+from tests.conftest import tool_call, via_sql
 
 client = TestClient(app)
 
@@ -21,10 +21,10 @@ def test_models_lists_default():
 
 def test_chat_returns_answer_rows_sql_and_trace(make_model, monkeypatch):
     model = make_model(
-        [
+        via_sql(
             tool_call("run_sql", {"sql": "SELECT name, 1.5::numeric AS x FROM category"}, "c1"),
             AIMessage("Action is one of 16 categories."),
-        ]
+        )
     )
     monkeypatch.setattr(main, "get_chat_model", lambda _id: model)
 
@@ -37,6 +37,7 @@ def test_chat_returns_answer_rows_sql_and_trace(make_model, monkeypatch):
     assert body["sql"].startswith("SELECT name")
     assert [(t["tool"], t["ok"]) for t in body["trace"]] == [("run_sql", True)]
     assert body["model"] == "Gpt-4o-mini"
+    assert body["route"] == ["sql_agent"]
 
 
 def test_chat_rejects_unknown_model():

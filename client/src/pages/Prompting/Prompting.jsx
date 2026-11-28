@@ -71,6 +71,7 @@ const Prompting = () => {
               model,
               thread_id: threadId,
               user_id: getUserId(),
+              mode: localStorage.getItem('agentMode') || 'supervisor',
             }),
           });
           const data = await response.json();
@@ -88,6 +89,9 @@ const Prompting = () => {
               threadId: data.thread_id,
               checkpointId: data.checkpoint_id,
               examples: data.examples,
+              route: data.route,
+              mode: data.mode,
+              chart: data.chart,
               llmModel: data.model || model
             },
           ]);
@@ -202,6 +206,9 @@ const Prompting = () => {
                                 threadId={chat.threadId}
                                 checkpointId={chat.checkpointId}
                                 examples={chat.examples}
+                                route={chat.route}
+                                mode={chat.mode}
+                                chart={chat.chart}
                                 userId={getUserId()}
                               />
                             </div>

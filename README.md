@@ -66,6 +66,53 @@ shows which memory backend is active. Vector search needs the embedding model
 (`EMBEDDING_MODEL`, default `ollama:embeddinggemma`, run `ollama pull embeddinggemma`); without it
 the store still works but returns the most recent examples instead of the most similar ones.
 
+## Supervisor and sub-agents (Phase 3)
+
+```
+START -> supervisor --(route)--> sql_agent | analyst | viz | profiler --> supervisor
+                    \--(FINISH)--> END
+```
+
+| Worker | Kind of building block | What it does |
+|---|---|---|
+| `sql_agent` | The Phase 1–2 ReAct graph, reused as a subgraph | Answers from the database; gets a compact handoff (earlier questions, answers and their SQL) instead of the whole thread |
+| `analyst` | One LLM call on statistics computed in Python | Explains trends and outliers; may only quote numbers it was given |
+| `viz` | Structured output + validation + rule-based fallback | Picks chart type and axes; the UI opens the chart with that choice |
+| `profiler` | Prebuilt `create_agent` with its own tools | Data-quality profile of whole tables (nulls, distinct counts, min/max) |
+
+Ideas to look at in `backend/app/agent/supervisor.py` and `workers.py`:
+
+- **Routing with structured output**: the supervisor returns `Route(next=..., reason=...)` and moves
+  with `Command(goto=...)`.
+- **Guardrails around the router, in code**: analyst and viz need rows first, no specialist runs
+  twice per turn, at most 5 routes per turn, and rule-based fallback if the JSON is invalid.
+- **Context isolation**: a worker's tool calls stay inside it. The supervisor's thread holds only
+  questions and worker answers, so it stays small and readable.
+- **Not every sub-agent needs to be an agent**: analyst and viz are single calls with deterministic
+  code around them. They are cheaper, faster and easier to test.
+
+### Swarm variant (`backend/app/agent/swarm.py`)
+
+The same team, but agents hand off to each other directly. Pick **Agents: Swarm** in the navbar,
+or send `"mode": "swarm"` to `/chat`. A handoff is a tool that returns
+`Command(goto="analyst", graph=Command.PARENT)`: it leaves the agent's own graph and tells the
+parent swarm graph where to go. `active_agent` is checkpointed, so the next message goes straight
+to whoever spoke last. The agents are prebuilt `create_agent` agents that share one message history.
+
+| | Supervisor | Swarm |
+|---|---|---|
+| Who decides the next step | Central LLM router, every step | The active agent, by calling `transfer_to_<agent>` |
+| Context | Isolated: workers return only results | Shared: every agent sees all tool calls |
+| Next user turn starts at | The supervisor | The last active agent |
+| Guardrails | Central: budgets, "needs rows first", no repeats | Per agent: its tools and prompt, plus `recursion_limit` |
+| Measured with gemma4 (trend question + "And 2024?") | 47 s, 44 s | 25 s, 21 s |
+
+Both designs returned the same numbers. The swarm was about 2× faster (no routing call per hop), but
+the trace shows its typical failure: on the follow-up the analyst was still active, saw `run_sql`
+calls in the shared history and tried to call it (a tool it doesn't have), then recovered by handing
+off. Choose a supervisor when you need central control, budgets and auditing; choose a swarm for
+conversational flows where the active agent should keep the user until it hands over.
+
 **Ollama + Docker:** the backend container reaches Ollama at `host.docker.internal:11434`, so
 Ollama must listen on all interfaces (`OLLAMA_HOST=0.0.0.0`, e.g. via
 `systemctl edit ollama`). Running the backend with `uv` (below) works with the default setup.
@@ -106,7 +153,7 @@ cd client && npm ci && npm start    # http://localhost:3000, talks to localhost:
 | 0 ✅ | Postgres + Pagila, read-only role, FastAPI skeleton, remove CSV upload/Keycloak | Least privilege |
 | 1 ✅ | Tool-calling SQL agent (LangGraph), SQL validation, self-correction, semantic layer | ReAct, function calling, structured output, guardrails |
 | 2 ✅ | Checkpointer + long-term store, pgvector few-shot / value linking | Short- vs long-term memory, agentic RAG |
-| 3 | Supervisor + SQL / Analyst / Viz / Geo / Profiler sub-agents | Multi-agent patterns, handoffs, subgraphs |
+| 3 ✅ | Supervisor + SQL / Analyst / Viz / Profiler sub-agents (Geo deferred) | Multi-agent patterns, handoffs, subgraphs |
 | 4 | Clarifying questions, query approval, editable SQL | Human-in-the-loop, `interrupt()`, time travel |
 | 5 | DB tools as an MCP server | MCP |
 | 6 | Viz agent as a remote A2A service | Agent-to-agent protocol |

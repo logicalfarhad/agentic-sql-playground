@@ -5,9 +5,10 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 
 from app import main
 from app.agent import graph as graph_module
-from app.agent.graph import _history
+from app.agent.context import AgentContext
+from app.agent.graph import _history, build_graph, new_turn
 from app.agent.tools import find_values
-from tests.conftest import tool_call
+from tests.conftest import tool_call, via_sql
 
 
 def _client(monkeypatch, make_model, script):
@@ -23,10 +24,14 @@ def test_thread_keeps_conversation_across_requests(make_model, monkeypatch):
         monkeypatch,
         make_model,
         [
-            tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM category"}, "c1"),
-            AIMessage("There are 16 categories."),
-            tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM language"}, "c2"),
-            AIMessage("And 6 languages."),
+            *via_sql(
+                tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM category"}, "c1"),
+                AIMessage("There are 16 categories."),
+            ),
+            *via_sql(
+                tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM language"}, "c2"),
+                AIMessage("And 6 languages."),
+            ),
         ],
     )
     first = client.post("/chat", json={"query": "How many categories?"}).json()
@@ -47,10 +52,10 @@ def test_thumbs_up_turns_answer_into_few_shot_example(make_model, monkeypatch):
     client = _client(
         monkeypatch,
         make_model,
-        [
+        via_sql(
             tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM film"}, "c1"),
             AIMessage("There are 1000 films."),
-        ],
+        ),
     )
     chat = client.post("/chat", json={"query": "How many films exist?", "user_id": "u1"}).json()
     r = client.post("/feedback", json={"thread_id": chat["thread_id"], "user_id": "u1"})
@@ -65,12 +70,16 @@ def test_feedback_rewrites_follow_up_into_standalone_question(make_model, monkey
         monkeypatch,
         make_model,
         [
-            tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM film"}, "c1"),
-            AIMessage("1000 films."),
-            tool_call(
-                "run_sql", {"sql": "SELECT COUNT(*) AS n FROM film WHERE rating = 'G'"}, "c2"
+            *via_sql(
+                tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM film"}, "c1"),
+                AIMessage("1000 films."),
             ),
-            AIMessage("178 of them."),
+            *via_sql(
+                tool_call(
+                    "run_sql", {"sql": "SELECT COUNT(*) AS n FROM film WHERE rating = 'G'"}, "c2"
+                ),
+                AIMessage("178 of them."),
+            ),
             AIMessage("How many films are rated G?"),  # the condensation call
         ],
     )
@@ -81,35 +90,29 @@ def test_feedback_rewrites_follow_up_into_standalone_question(make_model, monkey
 
 
 def test_feedback_without_sql_is_rejected(make_model, monkeypatch):
-    client = _client(monkeypatch, make_model, [AIMessage("Hello!")])
+    client = _client(monkeypatch, make_model, via_sql(AIMessage("Hello!")))
     chat = client.post("/chat", json={"query": "hi"}).json()
     assert client.post("/feedback", json={"thread_id": chat["thread_id"]}).status_code == 404
 
 
-def test_remember_tool_writes_user_fact_that_later_turns_see(make_model, monkeypatch):
+async def test_remember_tool_writes_user_fact_that_later_turns_see(make_model, monkeypatch):
     fact = "Reports revenue in EUR"
     client = _client(
         monkeypatch,
         make_model,
-        [
-            tool_call("remember", {"fact": fact}, "c1"),
-            AIMessage("Noted."),
-            AIMessage("Sure."),
-        ],
+        via_sql(tool_call("remember", {"fact": fact}, "c1"), AIMessage("Noted.")),
     )
     client.post("/chat", json={"query": "Always report revenue in EUR", "user_id": "u2"})
     assert client.get("/memories/u2").json()["facts"] == [fact]
     assert client.get("/memories/someone-else").json()["facts"] == []
 
-    # A *new* thread for the same user recalls the fact into the system prompt.
-    client.post("/chat", json={"query": "hello again", "user_id": "u2"})
-    threads = main.app.state.graph.checkpointer.storage
-    states = [main.app.state.graph.get_state({"configurable": {"thread_id": t}}) for t in threads]
-    assert any(
-        s.values.get("user_facts") == [fact]
-        for s in states
-        if s.values["question"] == "hello again"
+    # A *new* conversation of the same user recalls the fact (into the system prompt).
+    sql_graph = build_graph(store=main.app.state.graph.store)
+    result = await sql_graph.ainvoke(
+        new_turn("hello again"),
+        context=AgentContext(model=make_model([AIMessage("Hi!")]), user_id="u2"),
     )
+    assert result["user_facts"] == [fact]
 
 
 def test_history_is_trimmed_to_token_budget(monkeypatch):
@@ -161,10 +164,14 @@ def test_feedback_on_older_answer_saves_that_answer(make_model, monkeypatch):
         monkeypatch,
         make_model,
         [
-            tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM film"}, "c1"),
-            AIMessage("1000 films."),
-            tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM actor"}, "c2"),
-            AIMessage("200 actors."),
+            *via_sql(
+                tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM film"}, "c1"),
+                AIMessage("1000 films."),
+            ),
+            *via_sql(
+                tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM actor"}, "c2"),
+                AIMessage("200 actors."),
+            ),
         ],
     )
     first = client.post("/chat", json={"query": "How many films?", "user_id": "u4"}).json()
@@ -190,10 +197,10 @@ def test_learned_examples_are_private_to_the_user(make_model, monkeypatch):
     client = _client(
         monkeypatch,
         make_model,
-        [
+        via_sql(
             tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM film"}, "c1"),
             AIMessage("1000 films."),
-        ],
+        ),
     )
     chat = client.post("/chat", json={"query": "Count the films", "user_id": "alice"}).json()
     client.post("/feedback", json={"thread_id": chat["thread_id"], "user_id": "alice"})
@@ -218,7 +225,7 @@ async def test_seeding_does_not_overwrite_non_seed_examples():
 
 
 def test_rejects_user_ids_that_break_store_namespaces(make_model, monkeypatch):
-    client = _client(monkeypatch, make_model, [AIMessage("hi")])
+    client = _client(monkeypatch, make_model, via_sql(AIMessage("hi")))
     assert (
         client.post("/chat", json={"query": "hi", "user_id": "jane.doe@corp.com"}).status_code
         == 422

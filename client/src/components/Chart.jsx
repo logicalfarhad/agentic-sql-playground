@@ -53,7 +53,7 @@ const getCityCoordinates = async (cityName) => {
   }
 }
 
-const Chart = ({ data }) => {
+const Chart = ({ data, spec }) => {
   const mapContainerRef = useRef(null);
   const [selectedXAxis, setSelectedXAxis] = useState('');
   const [selectedYAxis, setSelectedYAxis] = useState('');
@@ -72,54 +72,22 @@ const Chart = ({ data }) => {
     setSelectedChartType(event.target.value);
   };
 
+  // The viz agent's suggestion (chart type, axes, caption). The user can still change it.
   useEffect(() => {
-    const fetchData = async () => {
-      // let bearer = 'Bearer ' + window.localStorage.getItem("token");
-      // let bearer = 'Bearer ' + window.localStorage.getItem("token");
-      const model = localStorage.getItem('selectedModel') || '';
-      try {
-        // Check if both X and Y axes are selected
-        if (selectedXAxis !== '' && selectedYAxis !== '' && data) {
-          const response = await fetch(backend + '/openai/provide-desc', {
-            method: 'POST',
-            headers: {
-              "Content-Type": "application/json",
-              'X-Model': model
-            },
-            body: JSON.stringify({
-              xAxis: selectedXAxis,
-              yAxis: selectedYAxis,
-              chartType: selectedChartType,
-              data: data.slice(0, 2),
-              locale: window.localStorage.getItem('language')
-            }),
-          });
-
-          if (!response.ok) {
-            throw new Error('Network response was not ok');
-          }
-
-          const desc = await response.json();
-          // Handle the API response data as needed
-          console.log(desc);
-          setDescription(desc.description)
-        }
-      } catch (error) {
-        // Handle errors
-        console.error('Error:', error.message);
-      }
-    };
-
-    fetchData();
-  }, [selectedXAxis, selectedYAxis, selectedChartType]);
-
-
+    // Show its caption only while the chart still matches the suggestion.
+    const matches = spec && spec.x === selectedXAxis && spec.y === selectedYAxis
+      && spec.chart_type === selectedChartType;
+    setDescription(matches ? spec.description : '');
+  }, [spec, selectedXAxis, selectedYAxis, selectedChartType]);
 
   useEffect(() => {
     const properties = Object.keys(data[0]);
 
-    // Only proceed if there are more than 1 properties
-    if (properties.length > 1) {
+    if (spec && properties.includes(spec.x) && properties.includes(spec.y)) {
+      setSelectedXAxis(spec.x);
+      setSelectedYAxis(spec.y);
+      setSelectedChartType(spec.chart_type);
+    } else if (properties.length > 1) {
       // Example: Automatically select the first and second properties
       setSelectedXAxis(properties[0]);
       setSelectedYAxis(properties[1]);

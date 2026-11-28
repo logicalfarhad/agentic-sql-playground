@@ -130,6 +130,22 @@ def turn_start(messages: list) -> int:
     return 0
 
 
+def tool_trace(messages: list) -> list[dict]:
+    """The current turn's tool calls: which tool, with which arguments, and whether it failed."""
+    messages = messages[turn_start(messages) :]
+    calls = {c["id"]: c for m in messages if isinstance(m, AIMessage) for c in m.tool_calls}
+    return [
+        {
+            "tool": m.name,
+            "args": calls.get(m.tool_call_id, {}).get("args", {}),
+            # Our tools return "ERROR ..."; LangChain marks invalid calls with status="error".
+            "ok": m.status != "error" and not str(m.content).lower().startswith("error"),
+        }
+        for m in messages
+        if isinstance(m, ToolMessage)
+    ]
+
+
 def _history(state: AgentState) -> list:
     """Short-term memory management: the current turn always stays, earlier turns are trimmed.
 

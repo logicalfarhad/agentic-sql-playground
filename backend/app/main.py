@@ -7,13 +7,12 @@ from typing import Annotated, Literal
 from fastapi import FastAPI, HTTPException, Path, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
-from langchain_core.messages import AIMessage, ToolMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
 from pydantic import BaseModel, Field
 
 from app.agent.context import AgentContext
-from app.agent.graph import HARNESS, build_graph, new_turn, turn_start
+from app.agent.graph import HARNESS
 from app.agent.llm import UnknownModelError, get_chat_model, resolve_model_id
 from app.agent.memory import (
     EXAMPLES_NS,
@@ -25,6 +24,8 @@ from app.agent.memory import (
     standalone_question,
     user_examples_ns,
 )
+from app.agent.supervisor import build_supervisor, new_turn
+from app.agent.swarm import DEFAULT_AGENT, build_swarm, swarm_result, swarm_turn
 from app.config import get_settings
 from app.db import close_pools, list_schema, run_readonly
 
@@ -38,7 +39,7 @@ async def lifespan(app: FastAPI):
     memory = None
     try:
         memory = await open_memory(get_settings())
-        app.state.graph = build_graph(memory.checkpointer, memory.store)
+        app.state.graph = build_supervisor(memory.checkpointer, memory.store)
         app.state.memory_backend = "postgres" + (
             " + vector search"
             if memory.semantic_search
@@ -56,7 +57,7 @@ async def lifespan(app: FastAPI):
 async def _use_in_memory(app: FastAPI) -> None:
     store = InMemoryStore()
     await seed_examples(store)
-    app.state.graph = build_graph(InMemorySaver(), store)
+    app.state.graph = build_supervisor(InMemorySaver(), store)
     app.state.memory_backend = "in-memory"
 
 
@@ -99,6 +100,9 @@ async def schema() -> list[dict]:
 UserId = Annotated[str, Field(pattern=USER_ID_PATTERN)]
 
 
+Mode = Literal["supervisor", "swarm"]
+
+
 class ChatRequest(BaseModel):
     query: str
     locale: Literal["en", "de"] | str = "en"
@@ -107,6 +111,8 @@ class ChatRequest(BaseModel):
     thread_id: str | None = None
     # Whose long-term memories to use. No auth in this playground: the UI sends a random id.
     user_id: UserId = "anonymous"
+    # Multi-agent design: a central supervisor, or a swarm of agents handing off directly.
+    mode: Mode = "supervisor"
 
 
 class ToolStep(BaseModel):
@@ -122,6 +128,10 @@ class ChatResponse(BaseModel):
     sql: str | None = None  # last successful query, so the user can verify the answer
     trace: list[ToolStep] = []  # which tools the agent called, in order
     examples: list[str] = []  # few-shot examples recalled from long-term memory
+    route: list[str] = []  # which specialists worked on this turn, in order
+    mode: Mode = "supervisor"
+    analysis: str | None = None  # the analyst's explanation, if it ran
+    chart: dict | None = None  # chart spec from the viz agent: chart_type, x, y, title, ...
     model: str
     thread_id: str
     # Identifies this turn's saved state, so feedback can refer to exactly this answer.
@@ -133,19 +143,19 @@ def _jsonable(value):
     return float(value) if isinstance(value, Decimal) else value
 
 
-def _trace(messages) -> list[ToolStep]:
-    """Tool calls of the latest turn only (the thread also holds earlier turns)."""
-    messages = messages[turn_start(messages) :]
-    calls = {c["id"]: c for m in messages if isinstance(m, AIMessage) for c in m.tool_calls}
-    return [
-        ToolStep(
-            tool=m.name,
-            args=calls.get(m.tool_call_id, {}).get("args", {}),
-            ok=not str(m.content).startswith("ERROR"),
-        )
-        for m in messages
-        if isinstance(m, ToolMessage)
-    ]
+async def _graph_for(mode: Mode, request: Request, model, locale: str):
+    """The compiled graph for a design, plus the checkpointer key for a thread.
+
+    Both designs share the checkpointer and store, but keep their threads apart: their
+    states have different shapes.
+    """
+    supervisor_graph = await get_graph(request)
+    if mode == "supervisor":
+        return supervisor_graph, lambda thread_id: thread_id
+    swarm = build_swarm(
+        model, locale, checkpointer=supervisor_graph.checkpointer, store=supervisor_graph.store
+    )
+    return swarm, lambda thread_id: f"swarm-{thread_id}"
 
 
 @app.get("/models")
@@ -156,7 +166,7 @@ async def models() -> dict:
 
 @app.post("/chat", response_model=ChatResponse)
 async def chat(req: ChatRequest, request: Request) -> ChatResponse:
-    """Run one turn of the SQL agent in a conversation thread."""
+    """Run one turn: the supervisor delegates to specialist agents in a conversation thread."""
     s = get_settings()
     label = req.model or s.default_model
     try:
@@ -166,12 +176,14 @@ async def chat(req: ChatRequest, request: Request) -> ChatResponse:
     except Exception as e:  # e.g. provider package or API key missing
         raise HTTPException(503, f"Model '{label}' is not available: {e}") from e
 
-    graph = await get_graph(request)
+    graph, thread_key = await _graph_for(req.mode, request, model, req.locale)
     thread_id = req.thread_id or str(uuid.uuid4())
-    config = {"configurable": {"thread_id": thread_id}}
+    config = {"configurable": {"thread_id": thread_key(thread_id)}}
+    if req.mode == "swarm":
+        started_with = (await graph.aget_state(config)).values.get("active_agent", DEFAULT_AGENT)
     try:
         result = await graph.ainvoke(
-            new_turn(req.query),
+            new_turn(req.query) if req.mode == "supervisor" else swarm_turn(req.query),
             context=AgentContext(model=model, locale=req.locale, user_id=req.user_id),
             config={
                 # The checkpointer loads and saves this thread's state around the run.
@@ -185,14 +197,20 @@ async def chat(req: ChatRequest, request: Request) -> ChatResponse:
         raise HTTPException(502, f"The agent failed ({e.__class__.__name__}): {e}") from e
 
     snapshot = await graph.aget_state(config)
+    if req.mode == "swarm":
+        result = {**swarm_result(result, started_with), "messages": result["messages"]}
     rows = result.get("rows")
     return ChatResponse(
-        query=result["messages"][-1].text,
+        query=result.get("answer") or result["messages"][-1].text,
         queryResult=[{k: _jsonable(v) for k, v in r.items()} for r in rows] if rows else False,
         sql=result.get("sql"),
-        trace=_trace(result["messages"]),
+        trace=result.get("trace", []),
         examples=[e["question"] for e in result.get("examples", [])],
+        route=result.get("route", []),
+        analysis=result.get("analysis"),
+        chart=result.get("chart"),
         model=label,
+        mode=req.mode,
         thread_id=thread_id,
         checkpoint_id=snapshot.config["configurable"].get("checkpoint_id"),
     )
@@ -204,6 +222,7 @@ class FeedbackRequest(BaseModel):
     checkpoint_id: str | None = None
     user_id: UserId = "anonymous"
     model: str | None = None  # used to rewrite follow-ups into standalone questions
+    mode: Mode = "supervisor"
 
 
 @app.post("/feedback")
@@ -213,23 +232,30 @@ async def feedback(req: FeedbackRequest, request: Request) -> dict:
     Only human-verified pairs become examples. Saving every answer automatically would
     let wrong SQL teach the agent wrong patterns (memory poisoning).
     """
-    graph = await get_graph(request)
+    model = None
+    if req.mode == "swarm":  # the swarm graph is compiled with a model
+        try:
+            model = get_chat_model(resolve_model_id(req.model))
+        except Exception as e:
+            raise HTTPException(503, f"Model not available: {e}") from e
+    graph, thread_key = await _graph_for(req.mode, request, model, "en")
     # Load the state as it was right after the rated answer - not the thread's latest turn.
-    configurable = {"thread_id": req.thread_id}
+    configurable = {"thread_id": thread_key(req.thread_id)}
     if req.checkpoint_id:
         configurable["checkpoint_id"] = req.checkpoint_id
     snapshot = await graph.aget_state({"configurable": configurable})
     if not snapshot.values:
         raise HTTPException(404, "Unknown thread or checkpoint.")
-    question, sql = snapshot.values.get("question"), snapshot.values.get("sql")
+    values = snapshot.values
+    if req.mode == "swarm":  # the swarm keeps no per-turn fields; read them from history
+        values = {**values, **swarm_result(values, DEFAULT_AGENT)}
+    question, sql = values.get("question"), values.get("sql")
     if not question or not sql:
         raise HTTPException(404, "No answered SQL question in this thread to learn from.")
-    user_questions = [
-        m.text for m in snapshot.values["messages"] if m.type == "human" and m.name != HARNESS
-    ]
+    user_questions = [m.text for m in values["messages"] if m.type == "human" and m.name != HARNESS]
     if len(user_questions) > 1:
         try:
-            model = get_chat_model(resolve_model_id(req.model))
+            model = model or get_chat_model(resolve_model_id(req.model))
             question = await standalone_question(model, user_questions)
         except Exception as e:
             raise HTTPException(503, f"Could not rewrite the follow-up question: {e}") from e

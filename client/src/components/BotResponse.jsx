@@ -18,7 +18,7 @@ import Tooltip from '@mui/material/Tooltip';
 
 
 
-const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, sql, trace, threadId, checkpointId, userId, examples }) => {
+const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, sql, trace, threadId, checkpointId, userId, examples, route, chart, mode }) => {
   const [feedback, setFeedback] = useState(null); // null | 'saving' | 'saved' | 'error'
 
   // Thumbs-up stores this question->SQL pair as a few-shot example the agent can reuse.
@@ -31,6 +31,7 @@ const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, 
         body: JSON.stringify({
           thread_id: threadId,
           checkpoint_id: checkpointId, // rate exactly this answer, not the thread's latest
+          mode: mode || 'supervisor',
           user_id: userId,
           model: localStorage.getItem('selectedModel') || undefined,
         }),
@@ -168,9 +169,12 @@ const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, 
       
 
       <br />
-      {!isButtonVisible && (sql || (trace && trace.length > 0)) && (
+      {!isButtonVisible && (sql || (trace && trace.length > 0) || (route && route.length > 0)) && (
         <details className="agent-details">
-          <summary>How I got this ({trace ? trace.length : 0} tool calls)</summary>
+          <summary>
+            How I got this ({route && route.length ? `${route.length} specialist${route.length > 1 ? 's' : ''}, ` : ''}
+            {trace ? trace.length : 0} tool calls)
+          </summary>
           {trace && trace.length > 0 && (
             <ol className="agent-trace">
               {trace.map((step, i) => (
@@ -181,6 +185,11 @@ const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, 
                 </li>
               ))}
             </ol>
+          )}
+          {route && route.length > 0 && (
+            <div className="agent-examples">
+              {mode === 'swarm' ? 'Swarm handoffs' : 'Supervisor routed to'}: <code>{route.join(' → ')}</code>
+            </div>
           )}
           {examples && examples.length > 0 && (
             <div className="agent-examples">
@@ -274,7 +283,7 @@ const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, 
                     </IconButton>
                     </Tooltip>
                     )}
-                    <Chart data={queryResponse} />
+                    <Chart data={queryResponse} spec={chart} />
                   </div>
                 </Col>
               </Row>
@@ -322,7 +331,7 @@ const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, 
               <br />
               <br />
               {/* <div className="charts" ref={chartsContainerRef}>
-                <Chart data={queryResponse} />
+                <Chart data={queryResponse} spec={chart} />
               </div> */}
             </Modal.Body>
             <Modal.Footer>
