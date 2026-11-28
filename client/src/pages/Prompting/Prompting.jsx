@@ -1,11 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Dialog, DialogActions, DialogContent, DialogTitle, CircularProgress } from '@mui/material';
 
 import Button from '@mui/material/Button';
 import { Col, Row, Accordion } from 'react-bootstrap';
 
-import useRouteGuard from '../../helpers/useRouteGuard'; // Update the path as needed
 import NavbarMenu from '../../components/NavbarMenu/NavbarMenu';
 import Avatar from '../../components/Avatar';
 import BotResponse from '../../components/BotResponse';
@@ -13,15 +10,10 @@ import Error from '../../components/Error';
 import IntroSection from '../../components/IntroSection';
 import Loading from '../../components/Loading';
 import SvgComponent from '../../components/SvgComponent';
-import { useKeycloak } from '@react-keycloak/web';
+import { API_BASE } from '../../config';
 import { useTranslation } from 'react-i18next';
 
 const Prompting = () => {
-  const redirectTo = '/data-uploading'; // Redirect path if access is denied
-  const { isLoading, canProceed } = useRouteGuard();
-  const navigate = useNavigate();
-  const [openDialog, setOpenDialog] = useState(false);
-  const { keycloak } = useKeycloak();
   const [inputPrompt, setInputPrompt] = useState('');
   const [suggestions, setSuggestions] = useState([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
@@ -31,23 +23,6 @@ const Prompting = () => {
   const [activeKey, setActiveKey] = useState(null);
   const chatLogRef = useRef(null);
   const { t, i18n } = useTranslation();
-
-  useEffect(() => {
-    if (!isLoading) {
-      if (canProceed) {
-        // Navigate to /prompting if access is allowed
-        navigate('/prompting');
-      } else {
-        // Open the dialog if access is denied
-        setOpenDialog(true);
-      }
-    }
-  }, [isLoading, canProceed, navigate]);
-
-  const handleConfirmDialog = () => {
-    navigate(redirectTo);
-    setOpenDialog(false);
-  };
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -66,20 +41,14 @@ const Prompting = () => {
       }
 
       async function callAPI() {
-        if (!keycloak || !keycloak.authenticated) {
-          return;
-        }
-        const accessToken = keycloak.token;
         const model = localStorage.getItem('selectedModel') || '';
         try {
-          const response = await fetch(`${process.env.NODE_ENV === 'development' ? 'http://localhost:4000' : '/api'}/openai`, {
+          const response = await fetch(`${API_BASE}/chat`, {
             method: 'POST',
             headers: {
               'Content-Type': 'application/json',
-              'Authorization': `Bearer ${accessToken}`,
-              'X-Model': model
             },
-            body: JSON.stringify({ query: inputPrompt, locale: i18n.language }),
+            body: JSON.stringify({ query: inputPrompt, locale: i18n.language, model }),
           });
           const data = await response.json();
           setChatLog([
@@ -136,10 +105,7 @@ const Prompting = () => {
   return (
     <>
       <NavbarMenu />
-      {isLoading ? (
-        <CircularProgress style={{ display: 'block', margin: 'auto' }} />
-      ) : canProceed ? (
-        <section className="chatBox">
+      <section className="chatBox">
           {chatLog.length > 0 ? (
             <div className="chatLogWrapper">
               <Accordion activeKey={activeKey} onSelect={handleAccordionSelect}>
@@ -306,19 +272,6 @@ const Prompting = () => {
           </form>
 
         </section>
-      ) : (
-        <Dialog open={openDialog}>
-          <DialogTitle>{t('uploadCsvRequired')}</DialogTitle>
-          <DialogContent>
-            <p>{t('uploadCsvInstruction')}</p>
-          </DialogContent>
-          <DialogActions>
-            <Button onClick={handleConfirmDialog} color="primary">
-              OK
-            </Button>
-          </DialogActions>
-        </Dialog>
-      )}
     </>
   );
 };

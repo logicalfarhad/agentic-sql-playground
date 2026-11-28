@@ -1,7 +1,6 @@
-import React, { useEffect } from "react";
+import React from "react";
 import { Row, Image, Container, Col } from 'react-bootstrap';
-import { useNavigate, useLocation } from "react-router-dom";
-import { useKeycloak } from "@react-keycloak/web";
+import { useNavigate } from "react-router-dom";
 import loginImage from './../images/LLM_KeyVisual_01.jpg';
 import logo from './../images/ki-nrw.png';
 import Footer from "../components/Footer";
@@ -10,26 +9,9 @@ import { FaInfoCircle } from "react-icons/fa"; // Importing an info circle icon
 import '../style/Login.css';  // Import the CSS file for styling
 
 const Login = () => {
-  const { keycloak } = useKeycloak();
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const location = useLocation();
 
-  useEffect(() => {
-    if (keycloak.authenticated && location.pathname === "/") {
-      navigate('/introduction');
-    }
-  }, [keycloak.authenticated, navigate, location.pathname]);
-
-  const handleLogin = () => {
-    console.log("Logging in...");
-    keycloak.login();
-  };
-
-  const handleSignup = () => {
-    console.log("Signing up...");
-    keycloak.register();
-  };
 
   return (
     <Container fluid className="vh-100 d-flex flex-column">
@@ -47,16 +29,9 @@ const Login = () => {
               </a>
             </p>
             <div className="loginButtonWrapper text-center">
-              {!keycloak.authenticated && (
-                <>
-                  <button id="signupButton" className="button-primary me-2" onClick={handleLogin}>
-                    {t("login")}
-                  </button>
-                  <button id="signupButton" className="button-primary me-2" onClick={handleSignup}>
-                    {t("signup")}
-                  </button>
-                </>
-              )}
+              <button className="button-primary me-2" onClick={() => navigate('/introduction')}>
+                {t("get_started")}
+              </button>
             </div>
             <div className="logoWrapper">
               <Image src={logo} style={{ width: '190px', height: 'auto' }} />
