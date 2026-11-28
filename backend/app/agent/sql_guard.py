@@ -65,6 +65,20 @@ def _function_name(node: exp.Func) -> str:
     return node.sql_name().lower()
 
 
+def _row_limit(tree: exp.Query) -> int | None:
+    """The query's literal row limit, or None if it has none or it isn't a plain integer."""
+    node = tree.args.get("limit")
+    if isinstance(node, exp.Limit):
+        value = node.expression
+    elif isinstance(node, exp.Fetch):
+        value = node.args.get("count")
+    else:
+        return None
+    if isinstance(value, exp.Literal) and not value.is_string and value.this.isdigit():
+        return int(value.this)
+    return None
+
+
 def validate_sql(sql: str, *, max_rows: int) -> str:
     """Return a safe, normalised version of `sql` or raise UnsafeSQLError."""
     sql = sql.strip().rstrip(";").strip()
@@ -96,8 +110,10 @@ def validate_sql(sql: str, *, max_rows: int) -> str:
         if isinstance(node, exp.Func) and _function_name(node) in _FORBIDDEN_FUNCTIONS:
             raise UnsafeSQLError(f"Function {_function_name(node)}() is not allowed.")
 
-    # Cap result size unless the query already limits itself.
-    if not tree.args.get("limit"):
+    # Cap result size. Keep the query's own LIMIT / FETCH FIRST only if it is a plain number
+    # within the cap; LIMIT ALL, expressions and large numbers are replaced.
+    if _row_limit(tree) is None or _row_limit(tree) > max_rows:
+        tree.set("limit", None)
         tree = tree.limit(max_rows)
 
     return tree.sql(dialect="postgres")

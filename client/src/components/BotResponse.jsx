@@ -7,6 +7,7 @@ import Modal from 'react-bootstrap/Modal';
 import { Row, Col } from 'react-bootstrap';
 
 import Chart from "./Chart"
+import { API_BASE } from '../config';
 import PdfDocument from "./PdfDocument" 
 import ResultTable from './ResultTable';
 import FullscreenIcon from '@mui/icons-material/Fullscreen';
@@ -17,7 +18,29 @@ import Tooltip from '@mui/material/Tooltip';
 
 
 
-const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, sql, trace }) => {
+const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, sql, trace, threadId, checkpointId, userId, examples }) => {
+  const [feedback, setFeedback] = useState(null); // null | 'saving' | 'saved' | 'error'
+
+  // Thumbs-up stores this question->SQL pair as a few-shot example the agent can reuse.
+  const sendFeedback = async () => {
+    setFeedback('saving');
+    try {
+      const r = await fetch(`${API_BASE}/feedback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          thread_id: threadId,
+          checkpoint_id: checkpointId, // rate exactly this answer, not the thread's latest
+          user_id: userId,
+          model: localStorage.getItem('selectedModel') || undefined,
+        }),
+      });
+      setFeedback(r.ok ? 'saved' : 'error');
+    } catch (e) {
+      setFeedback('error');
+    }
+  };
+
   const [botResoponse, setBotResponse] = useState("");
   const [isPrinting, setIsPrinting] = useState(true);
   const [isButtonVisible, setIsButtonVisible] = useState(false);
@@ -159,8 +182,26 @@ const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, 
               ))}
             </ol>
           )}
+          {examples && examples.length > 0 && (
+            <div className="agent-examples">
+              Similar examples recalled from memory:
+              <ul>{examples.map((q, i) => <li key={i}>{q}</li>)}</ul>
+            </div>
+          )}
           {sql && <pre className="agent-sql">{sql}</pre>}
         </details>
+      )}
+      {!isButtonVisible && sql && threadId && (
+        <div className="agent-feedback">
+          {feedback === 'saved' ? (
+            <span>Saved. I will use this query as an example for similar questions.</span>
+          ) : (
+            <button type="button" onClick={sendFeedback} disabled={feedback === 'saving'}>
+              👍 Correct, learn from this
+            </button>
+          )}
+          {feedback === 'error' && <span className="agent-trace-error"> Could not save feedback.</span>}
+        </div>
       )}
       <div style={{fontWeight:'bold', textAlign:'right', fontSize:'18px'}}>
       <p>{llmModel}</p>

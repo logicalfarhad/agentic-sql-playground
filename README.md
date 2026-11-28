@@ -52,6 +52,20 @@ Watch the loop step by step from the terminal:
 cd backend && uv run python -m scripts.ask "Which film categories earn the most?" --model "gemma4 (local)"
 ```
 
+## Memory (Phase 2)
+
+| Kind | Where | What it holds |
+|---|---|---|
+| Short-term | `AsyncPostgresSaver` (checkpointer), keyed by `thread_id` | The conversation: follow-ups like "only for 2025" reuse the previous query. Older turns are trimmed to `MAX_HISTORY_TOKENS` before each LLM call. |
+| Long-term, episodic | `AsyncPostgresStore` namespace `("sql_examples",)` + pgvector | Verified question→SQL pairs, retrieved by similarity as few-shot examples. Seeded from `semantic/examples.yaml`; grows when you click 👍. Follow-ups are rewritten into standalone questions before saving. |
+| Long-term, semantic | Store namespace `("users", <id>, "facts")` | Preferences the user asked the agent to `remember`. |
+| Value linking | `find_values` tool, `pg_trgm` on Pagila | Maps "germny" or "scifi" to the stored spellings `Germany` and `Sci-Fi`. |
+
+Inspect it: `GET /memories/<user_id>` (the UI's user id is `localStorage.userId`), and `GET /health`
+shows which memory backend is active. Vector search needs the embedding model
+(`EMBEDDING_MODEL`, default `ollama:embeddinggemma`, run `ollama pull embeddinggemma`); without it
+the store still works but returns the most recent examples instead of the most similar ones.
+
 **Ollama + Docker:** the backend container reaches Ollama at `host.docker.internal:11434`, so
 Ollama must listen on all interfaces (`OLLAMA_HOST=0.0.0.0`, e.g. via
 `systemctl edit ollama`). Running the backend with `uv` (below) works with the default setup.
@@ -91,7 +105,7 @@ cd client && npm ci && npm start    # http://localhost:3000, talks to localhost:
 |---|---|---|
 | 0 ✅ | Postgres + Pagila, read-only role, FastAPI skeleton, remove CSV upload/Keycloak | Least privilege |
 | 1 ✅ | Tool-calling SQL agent (LangGraph), SQL validation, self-correction, semantic layer | ReAct, function calling, structured output, guardrails |
-| 2 | Checkpointer + long-term store, pgvector few-shot / value linking | Short- vs long-term memory, agentic RAG |
+| 2 ✅ | Checkpointer + long-term store, pgvector few-shot / value linking | Short- vs long-term memory, agentic RAG |
 | 3 | Supervisor + SQL / Analyst / Viz / Geo / Profiler sub-agents | Multi-agent patterns, handoffs, subgraphs |
 | 4 | Clarifying questions, query approval, editable SQL | Human-in-the-loop, `interrupt()`, time travel |
 | 5 | DB tools as an MCP server | MCP |

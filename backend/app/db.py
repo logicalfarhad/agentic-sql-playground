@@ -35,13 +35,20 @@ def close_pools() -> None:
         _data_pool = None
 
 
-def run_readonly(sql: str, params: tuple | dict | None = None) -> list[dict]:
-    """Run a query inside a read-only transaction and return rows as dicts."""
+def run_readonly(
+    sql: str, params: tuple | dict | None = None, *, max_rows: int | None = None
+) -> list[dict]:
+    """Run a query inside a read-only transaction and return rows as dicts.
+
+    `max_rows` is a last line of defence on top of the LIMIT the SQL guard adds.
+    """
     with get_data_pool().connection() as conn:
         conn.read_only = True
         with conn.cursor() as cur:
             cur.execute(sql, params)
-            return cur.fetchall() if cur.description else []
+            if not cur.description:
+                return []
+            return cur.fetchmany(max_rows) if max_rows else cur.fetchall()
 
 
 def list_schema() -> list[dict]:

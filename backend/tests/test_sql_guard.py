@@ -39,3 +39,24 @@ def test_rejects_unsafe_queries(sql, reason):
 def test_adds_limit_only_when_missing():
     assert validate_sql("SELECT title FROM film", max_rows=50).endswith("LIMIT 50")
     assert validate_sql("SELECT title FROM film LIMIT 5", max_rows=50).endswith("LIMIT 5")
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT * FROM rental LIMIT 100000",
+        "SELECT * FROM rental LIMIT ALL",
+        "SELECT * FROM rental LIMIT 5 + 5",
+        "SELECT * FROM rental FETCH FIRST 1000 ROWS ONLY",
+        "SELECT 1 UNION SELECT 2 LIMIT 9999",
+    ],
+)
+def test_caps_limits_written_by_the_model(sql):
+    out = validate_sql(sql, max_rows=50)
+    assert out.endswith("LIMIT 50")
+    assert "FETCH" not in out.upper()
+
+
+def test_keeps_offset_when_capping():
+    out = validate_sql("SELECT 1 LIMIT 999 OFFSET 10", max_rows=50)
+    assert out.endswith("LIMIT 50 OFFSET 10")

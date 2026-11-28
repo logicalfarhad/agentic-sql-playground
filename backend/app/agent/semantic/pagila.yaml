@@ -148,3 +148,14 @@ synonyms:
   stadt: city
   age rating: film.rating
   price: film.rental_rate
+
+# Columns whose *values* users mention by name ("Germany", "Sci-Fi", "ACADEMY DINOSAUR").
+# The find_values tool fuzzy-matches user words against these so filters use exact spellings.
+# (Customer/staff names are deliberately not linkable: personal data.)
+linkable_columns:
+  country.country: country
+  city.city: city
+  category.name: name
+  language.name: name
+  film.title: title
+  actor.name: "first_name || ' ' || last_name"

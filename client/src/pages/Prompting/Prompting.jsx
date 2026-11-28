@@ -13,11 +13,28 @@ import SvgComponent from '../../components/SvgComponent';
 import { API_BASE } from '../../config';
 import { useTranslation } from 'react-i18next';
 
+const newId = () =>
+  (window.crypto && crypto.randomUUID) ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+
+// No login in this playground: a random id per browser stands in for the user, so the
+// agent's long-term memories (GET /memories/<id>) belong to this browser.
+const getUserId = () => {
+  let id = localStorage.getItem('userId');
+  if (!id) {
+    id = newId();
+    localStorage.setItem('userId', id);
+  }
+  return id;
+};
+
 const Prompting = () => {
   const [inputPrompt, setInputPrompt] = useState('');
   const [suggestions, setSuggestions] = useState([]);
   const [showSuggestions, setShowSuggestions] = useState(false);
   const [chatLog, setChatLog] = useState([]);
+  // One thread = one conversation. The backend checkpointer stores its state, so follow-up
+  // questions ("and per store?") see the earlier turns.
+  const [threadId, setThreadId] = useState(newId);
   const [err, setErr] = useState(false);
   const [responseFromAPI, setReponseFromAPI] = useState(false);
   const [activeKey, setActiveKey] = useState(null);
@@ -48,7 +65,13 @@ const Prompting = () => {
             headers: {
               'Content-Type': 'application/json',
             },
-            body: JSON.stringify({ query: inputPrompt, locale: i18n.language, model }),
+            body: JSON.stringify({
+              query: inputPrompt,
+              locale: i18n.language,
+              model,
+              thread_id: threadId,
+              user_id: getUserId(),
+            }),
           });
           const data = await response.json();
           if (!response.ok) {
@@ -62,6 +85,9 @@ const Prompting = () => {
               queryResult: data.queryResult,
               sql: data.sql,
               trace: data.trace,
+              threadId: data.thread_id,
+              checkpointId: data.checkpoint_id,
+              examples: data.examples,
               llmModel: data.model || model
             },
           ]);
@@ -82,6 +108,12 @@ const Prompting = () => {
     const storedPrompts = JSON.parse(localStorage.getItem('prompts')) || [];
     setSuggestions(storedPrompts);
   }, []);
+
+  const startNewChat = () => {
+    setChatLog([]);
+    setThreadId(newId());
+    setErr(false);
+  };
 
   const handleSuggestionClick = (suggest) => {
     setInputPrompt(suggest);
@@ -111,6 +143,13 @@ const Prompting = () => {
     <>
       <NavbarMenu />
       <section className="chatBox">
+          {chatLog.length > 0 && (
+            <div className="newChatRow">
+              <button type="button" className="newChatButton" onClick={startNewChat} disabled={responseFromAPI}>
+                + {t("new_chat")}
+              </button>
+            </div>
+          )}
           {chatLog.length > 0 ? (
             <div className="chatLogWrapper">
               <Accordion activeKey={activeKey} onSelect={handleAccordionSelect}>
@@ -160,6 +199,10 @@ const Prompting = () => {
                                 llmModel={chat.llmModel}
                                 sql={chat.sql}
                                 trace={chat.trace}
+                                threadId={chat.threadId}
+                                checkpointId={chat.checkpointId}
+                                examples={chat.examples}
+                                userId={getUserId()}
                               />
                             </div>
                           ) : err ? (

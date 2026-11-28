@@ -34,6 +34,18 @@ class Settings(BaseSettings):
     openai_base_url: str | None = None
     llm_temperature: float = 0.0
 
+    # --- Memory (Phase 2) --------------------------------------------------------------
+    # LangChain `init_embeddings` id. Used to search the long-term store semantically.
+    # If the model can't be reached at startup, memory still works without vector search.
+    embedding_model: str = "ollama:embeddinggemma"
+    embedding_dims: int = 768
+    # Older turns are trimmed before each LLM call so long threads fit the context window.
+    max_history_tokens: int = 6000
+    few_shot_examples: int = 3  # similar past question->SQL pairs injected into the prompt
+    # Cosine similarity below this = not similar enough; an irrelevant example misleads more
+    # than no example. Tune it by looking at scores for real questions.
+    min_example_score: float = 0.5
+
     # --- Agent guardrails ------------------------------------------------------------
     max_agent_steps: int = 12  # LLM <-> tool round trips before we give up
     max_result_rows: int = 200  # LIMIT injected into queries that have none

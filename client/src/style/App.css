@@ -648,3 +648,41 @@ nav svg {
   word-break: break-word;
   font-size: 13px;
 }
+
+/* Phase 2: conversation controls */
+.newChatRow {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+.newChatButton,
+.agent-feedback button {
+  border: 1px solid #005b7f;
+  background: #fff;
+  color: #005b7f;
+  border-radius: 6px;
+  padding: 4px 12px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.newChatButton:hover,
+.agent-feedback button:hover {
+  background: #e2eff4;
+}
+.newChatButton:disabled,
+.agent-feedback button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.agent-feedback {
+  margin: 0 0 12px;
+  font-size: 14px;
+  color: #1b7a4b;
+}
+.agent-examples {
+  color: #566a73;
+  margin-bottom: 8px;
+}
+.agent-examples ul {
+  margin: 4px 0 0;
+}
