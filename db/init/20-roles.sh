@@ -15,6 +15,10 @@ GRANT CONNECT ON DATABASE pagila TO agent_ro;
 GRANT USAGE ON SCHEMA public TO agent_ro;
 GRANT SELECT ON ALL TABLES IN SCHEMA public TO agent_ro;
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO agent_ro;
+-- Column-level privacy: the agent must never see staff credentials.
+REVOKE SELECT ON staff FROM agent_ro;
+GRANT SELECT (staff_id, first_name, last_name, address_id, email, store_id, active,
+              username, last_update) ON staff TO agent_ro;
 ALTER ROLE agent_ro SET default_transaction_read_only = on;
 ALTER ROLE agent_ro SET statement_timeout = '15s';
 ALTER ROLE agent_ro SET idle_in_transaction_session_timeout = '30s';

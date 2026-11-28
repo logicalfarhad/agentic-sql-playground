@@ -51,13 +51,18 @@ const Prompting = () => {
             body: JSON.stringify({ query: inputPrompt, locale: i18n.language, model }),
           });
           const data = await response.json();
+          if (!response.ok) {
+            throw new Error(data.detail || `HTTP ${response.status}`);
+          }
           setChatLog([
             ...chatLog,
             {
               chatPrompt: inputPrompt,
               botMessage: data.query,
               queryResult: data.queryResult,
-              llmModel: model
+              sql: data.sql,
+              trace: data.trace,
+              llmModel: data.model || model
             },
           ]);
           setErr(false);
@@ -153,6 +158,8 @@ const Prompting = () => {
                                 queryResponse={chat.queryResult}
                                 question={chat.chatPrompt}
                                 llmModel={chat.llmModel}
+                                sql={chat.sql}
+                                trace={chat.trace}
                               />
                             </div>
                           ) : err ? (

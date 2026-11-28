@@ -8,6 +8,13 @@ dependencies = [
     "uvicorn[standard]>=0.32",
     "pydantic-settings>=2.6",
     "psycopg[binary,pool]>=3.2",
+    "langgraph>=1.2.24",
+    "langchain>=1.5.2",
+    "langchain-openai>=1.8.5",
+    "langchain-anthropic>=1.7.13",
+    "langchain-ollama>=1.2.0",
+    "sqlglot>=30.35.0",
+    "pyyaml>=6.0.4",
 ]
 
 [dependency-groups]
@@ -15,11 +22,14 @@ dev = [
     "pytest>=8.3",
     "httpx>=0.28",
     "ruff>=0.8",
+    "pytest-asyncio>=1.5.0",
 ]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100

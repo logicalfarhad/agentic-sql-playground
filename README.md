@@ -17,13 +17,44 @@ React UI ──► nginx (:8080) ──► FastAPI backend (:4000) ──► Pos
 
 | Folder | What |
 |---|---|
-| `backend/` | FastAPI app (Python 3.12, managed with `uv`). LangGraph agent lands here in Phase 1. |
+| `backend/` | FastAPI app + LangGraph agent (Python 3.12, managed with `uv`). |
 | `db/` | Postgres image: pgvector + Pagila loaded on first start, plus least-privilege roles. |
 | `client/` | React chat UI (tables, charts, maps, PDF export). |
 | `nginx/` | Reverse proxy: `/` → frontend, `/api/` → backend. |
 
 **Safety by design:** the agent's SQL runs as `agent_ro`, which only has `SELECT` grants,
 read-only transactions and a 15 s statement timeout. The database enforces this — not the prompt.
+
+## The SQL agent (Phase 1)
+
+```
+START -> agent --(tool calls)-----------> tools -> record_results -> agent -> ...
+               |--(SQL in text, not run)-> nudge -> agent
+               \--(final answer)---------> END
+```
+
+| File | What it teaches |
+|---|---|
+| `backend/app/agent/graph.py` | Hand-built ReAct loop: state + reducers, conditional edges, runtime context, step budget, output check |
+| `backend/app/agent/tools.py` | Tool design: progressive schema disclosure, errors returned for self-correction, `content_and_artifact` |
+| `backend/app/agent/sql_guard.py` | Guardrails on the AST (sqlglot): one SELECT only, no writes/locks/`pg_sleep`, auto `LIMIT` |
+| `backend/app/agent/semantic/pagila.yaml` | Semantic layer: column meanings, join paths, metric definitions, synonyms (EN/DE) |
+| `backend/app/agent/llm.py` | Provider-agnostic models via `init_chat_model` (OpenAI, Anthropic, Ollama, OpenAI-compatible gateways) |
+| `backend/tests/test_agent.py` | Deterministic graph tests with a scripted fake LLM (no API key needed) |
+
+Models are listed in `backend/app/config.py` (`llm_models`) and shown in the UI's model picker.
+Set `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` in `.env`, or use a local Ollama model.
+Each answer shows "How I got this": the tool calls and the SQL that produced the numbers.
+
+Watch the loop step by step from the terminal:
+
+```bash
+cd backend && uv run python -m scripts.ask "Which film categories earn the most?" --model "gemma4 (local)"
+```
+
+**Ollama + Docker:** the backend container reaches Ollama at `host.docker.internal:11434`, so
+Ollama must listen on all interfaces (`OLLAMA_HOST=0.0.0.0`, e.g. via
+`systemctl edit ollama`). Running the backend with `uv` (below) works with the default setup.
 
 ## Run it
 
@@ -59,7 +90,7 @@ cd client && npm ci && npm start    # http://localhost:3000, talks to localhost:
 | Phase | Build | Concepts |
 |---|---|---|
 | 0 ✅ | Postgres + Pagila, read-only role, FastAPI skeleton, remove CSV upload/Keycloak | Least privilege |
-| 1 | Tool-calling SQL agent (LangGraph), SQL validation, self-correction, semantic layer | ReAct, function calling, structured output, guardrails |
+| 1 ✅ | Tool-calling SQL agent (LangGraph), SQL validation, self-correction, semantic layer | ReAct, function calling, structured output, guardrails |
 | 2 | Checkpointer + long-term store, pgvector few-shot / value linking | Short- vs long-term memory, agentic RAG |
 | 3 | Supervisor + SQL / Analyst / Viz / Geo / Profiler sub-agents | Multi-agent patterns, handoffs, subgraphs |
 | 4 | Clarifying questions, query approval, editable SQL | Human-in-the-loop, `interrupt()`, time travel |

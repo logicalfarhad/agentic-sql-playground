@@ -7,36 +7,36 @@ import Nav from 'react-bootstrap/Nav';
 import Navbar from 'react-bootstrap/Navbar';
 import Form from 'react-bootstrap/Form'
 import '../../style/NavbarMenu.css'
+import { API_BASE } from '../../config';
 
 const NavbarMenu = () => {
   const { t, i18n } = useTranslation();
   const location = useLocation();
-  const [selectedModel, setSelectedModel] = useState('gpt'); // Default to "GPT"
+  const [selectedModel, setSelectedModel] = useState(localStorage.getItem('selectedModel') || '');
+  const [models, setModels] = useState([]);
   const isActive = (path) => {
     return location.pathname === path;
   };
-    // Load from localStorage on component mount
-    useEffect(() => {
-      const storedModel = localStorage.getItem('selectedModel');
-      if (storedModel) {
-        setSelectedModel(storedModel);
-      }
-      else{
-        // Set default model to "Gpt-4o-mini" if no value exists
-        const defaultModel = 'Gpt-4o-mini';
-        setSelectedModel(defaultModel);
-        localStorage.setItem('selectedModel', defaultModel);
-      }
-    }, []);
-  
-    // Handle the selection change and save to localStorage
-    const handleModelChange = (e) => {
-      const modelValue = e.target.value;
-      setSelectedModel(modelValue);
-      localStorage.setItem('selectedModel', modelValue);
-    };
-  
 
+  // The backend owns the list of models (backend/app/config.py -> llm_models).
+  useEffect(() => {
+    fetch(`${API_BASE}/models`)
+      .then((r) => r.json())
+      .then(({ models: available, default: fallback }) => {
+        setModels(available);
+        const stored = localStorage.getItem('selectedModel');
+        const model = available.includes(stored) ? stored : fallback;
+        setSelectedModel(model);
+        localStorage.setItem('selectedModel', model);
+      })
+      .catch((e) => console.warn('Could not load models', e));
+  }, []);
+
+  const handleModelChange = (e) => {
+    const modelValue = e.target.value;
+    setSelectedModel(modelValue);
+    localStorage.setItem('selectedModel', modelValue);
+  };
 
   return (
     <>
@@ -65,9 +65,9 @@ const NavbarMenu = () => {
               <Form.Group controlId="modelSelect" className="d-flex align-items-center mb-0"> 
                 <Form.Label className="mb-0 me-2">Model:</Form.Label> 
                 <Form.Select aria-label="Select Model"  value={selectedModel} onChange={handleModelChange}>
-                  <option value="Gpt-4o-mini">Gpt-4o-mini</option>
-                  <option value="Gpt-3.5-turbo">Gpt-3.5-turbo</option>
-                  <option value="Mistral-7B-Instruct-v0.3_t2t">Mistral-7B-Instruct-v0.3_t2t</option>
+                  {models.map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
                 </Form.Select>
               </Form.Group>
               }

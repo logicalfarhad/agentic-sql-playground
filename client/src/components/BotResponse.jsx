@@ -17,7 +17,7 @@ import Tooltip from '@mui/material/Tooltip';
 
 
 
-const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel }) => {
+const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, sql, trace }) => {
   const [botResoponse, setBotResponse] = useState("");
   const [isPrinting, setIsPrinting] = useState(true);
   const [isButtonVisible, setIsButtonVisible] = useState(false);
@@ -145,15 +145,22 @@ const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel }
       
 
       <br />
-      {queryResponse === false && (
-        <>
-          {!isButtonVisible && (
-            <pre style={{ color: "#ff245d" }}>
-              Since this is not a valid SQL query, response couldn't be
-              generated from database.
-            </pre>
+      {!isButtonVisible && (sql || (trace && trace.length > 0)) && (
+        <details className="agent-details">
+          <summary>How I got this ({trace ? trace.length : 0} tool calls)</summary>
+          {trace && trace.length > 0 && (
+            <ol className="agent-trace">
+              {trace.map((step, i) => (
+                <li key={i} className={step.ok ? '' : 'agent-trace-error'}>
+                  <code>{step.tool}</code>{' '}
+                  {step.tool === 'run_sql' ? '' : <span>{JSON.stringify(step.args)}</span>}
+                  {!step.ok && <span> (error, retried)</span>}
+                </li>
+              ))}
+            </ol>
           )}
-        </>
+          {sql && <pre className="agent-sql">{sql}</pre>}
+        </details>
       )}
       <div style={{fontWeight:'bold', textAlign:'right', fontSize:'18px'}}>
       <p>{llmModel}</p>

@@ -63,6 +63,7 @@ def list_schema() -> list[dict]:
           AND cls.relkind IN ('r', 'p')      -- ordinary + partitioned parent tables
           AND NOT cls.relispartition
           AND att.attnum > 0 AND NOT att.attisdropped
+          AND has_column_privilege(cls.oid, att.attnum, 'SELECT')  -- hide e.g. staff.password
         ORDER BY cls.relname, att.attnum
         """
     )
