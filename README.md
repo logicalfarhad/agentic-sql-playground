@@ -500,32 +500,50 @@ session's own task, outside the caller's trace context. Not worth it. Measure fi
 
 ### Results
 
-Pagila golden set, 31 questions, qwen3.5:9b, thinking off:
+Pagila golden set, 31 questions, qwen3.5:9b, thinking off. One run each, so a difference of one
+case (3.2 points) is noise:
 
-| Run | Passed | EX relaxed | Answers reviewed | Model calls | Tokens | p50 |
-|---|---|---|---|---|---|---|
-| Rule-first routing, reflection `off` | 90.3 % | 75.0 % | - | 4.5 | 12.1k | 6.5 s |
-| Rule-first routing, reflection `checks` | 87.1 % | 71.4 % | 32 % | 5.0 | 14.5k | 6.7 s |
+| Run | Passed | EX relaxed | Compound (4) | Answers reviewed | Model calls | Tokens | p50 / p90 |
+|---|---|---|---|---|---|---|---|
+| SQL agent, reflection `off` | 90.3 % | 75.0 % | 3/4 | - | 4.5 | 12.1k | 6.5 / 10.5 s |
+| SQL agent, reflection `checks`* | 87.1 % | 71.4 % | 3/4 | 32 % | 5.0 | 14.5k | 6.7 / 13.4 s |
+| SQL agent, reflection `critic`* | 83.9 % | 67.9 % | 3/4 | 87 % | 6.7 | 18.5k | 10.6 / 17.4 s |
+| Plan-and-execute (`--design planner`) | 87.1 % | 75.0 % | **4/4** | 6 % | 6.2 | 13.0k | 7.6 / 13.4 s |
+| Deep agent (`--design deep`) | **93.5 %** | 78.6 % | 3/4 | 10 % | 6.8 | 17.6k | 9.0 / 17.0 s |
 
-(EX relaxed is lower than Phase 7's 91.7 % because the four new compound questions are scored by
-`contains`, not by rows.) Rule-first routing passes both routing cases, including the Phase 7
-failure.
+\* Before the number-check fix described below. EX relaxed is lower than Phase 7's 91.7 % because
+the four new compound questions are scored by `contains`, not by rows. The supervisor's routing
+cases pass in every run, including the Phase 7 failure ("what stands out" → `analyst`).
 
-Reading the reviewed answers mattered more than the averages:
+What reading the cases showed:
 
-- **Real catches:** for monthly revenue 2025 the answer said 26,255.84 where the data says
-  26,254.84, and the number check sent it back.
-- **False alarms with a pattern:** most flags were column totals ("1,000 films in all
-  languages") that the first version of the check couldn't verify. The one regression
-  (customers per store) was a bug in the check: it compared against the first 200 rows only,
-  so a correct "500 stores" looked made up. Both are fixed now (column totals are accepted, and
-  the real row count is passed), with tests. The `checks` row above is from before the fix,
-  so it understates the check. Rerun it before deciding whether `checks` stays the default.
-- **Still to measure:** `critic`, escalation, the planner and deep designs on the compound
-  questions, and BIRD-50 with and without reflection. These runs were in progress when this
-  phase was committed:
-  `uv run python -m scripts.evals pagila --design planner` (or `deep`, `--reflection critic`,
-  `bird --limit 50 --reflection checks`).
+- **The number check catches real mistakes, and its first version had a bug.** It sent back
+  monthly revenue reported as 26,255.84 where the data says 26,254.84. Most of its other flags
+  were correct column totals ("1,000 films in all languages") it couldn't verify yet. Its one
+  regression (customers per store) was a bug: it compared against the first 200 rows only, so a
+  correct "500 stores" looked made up. Both are fixed, with tests. The `checks` row predates the
+  fix, so `checks` stays the default until a rerun measures the fixed version.
+- **Self-critique with the same 9B model hurts.** The LLM critic flagged 87 % of answers,
+  most often for `LIMIT 5000`, a limit the *harness* appends to every query, not the
+  model. It "fixed" three correct answers into wrong ones. One of them: it rejected the correct
+  `'Germany'` filter because the user had written "Deutschland", undoing value linking. Net:
+  two cases fewer, 49 % more model calls, p50 up 63 %. A critic must be at least as strong as
+  the model it reviews, and must not see harness artefacts. So `critic` stays opt-in, and
+  belongs with `ESCALATION_MODEL` set.
+- **The planner wins exactly where it should and loses elsewhere.** It got all four compound
+  questions (the SQL agent got three). It also turned "Hi!" into a data step (3 model calls
+  instead of 1), and rewrote "active customers" and "revenue per store" so the sub-agent no
+  longer looked up the business definition (trajectory 62.5 %). Its steps also guess table
+  names (`films`) before listing them and then correct themselves, which shows as 18 % tool
+  errors; the cause isn't found yet. One case failed on an Ollama tool-call parse error. Route
+  only compound questions to it, not every question.
+- **The deep agent is the most accurate and the most expensive:** best pass rate (93.5 %), with
+  50 % more model calls and 46 % more tokens than the SQL agent, at p50 9 s. It
+  solved the store-revenue case that every other design misses. Delegating with one standalone
+  question per `task` helps with the semantic layer. That is one case on one run; it needs a
+  repeat before it means anything.
+- **Not yet measured:** escalation to `gemma4:26b`, the fixed `checks` rerun, and BIRD-50 with
+  and without reflection (in progress when this was written).
 
 ## Run it
 
