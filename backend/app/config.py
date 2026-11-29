@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     # --- Agent guardrails ------------------------------------------------------------
     max_agent_steps: int = 12  # LLM <-> tool round trips before we give up
     max_result_rows: int = 200  # LIMIT injected into queries that have none
+    # Human-in-the-loop (Phase 4): queries whose EXPLAIN cost exceeds this wait for approval.
+    # Typical analyst queries on Pagila cost < 15k; an accidental cross join ~16M.
+    sql_approval_cost: float = 100_000
 
 
 @lru_cache

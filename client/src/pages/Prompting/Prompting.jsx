@@ -6,6 +6,7 @@ import { Col, Row, Accordion } from 'react-bootstrap';
 import NavbarMenu from '../../components/NavbarMenu/NavbarMenu';
 import Avatar from '../../components/Avatar';
 import BotResponse from '../../components/BotResponse';
+import InterruptCard from '../../components/InterruptCard';
 import Error from '../../components/Error';
 import IntroSection from '../../components/IntroSection';
 import Loading from '../../components/Loading';
@@ -26,6 +27,23 @@ const getUserId = () => {
   }
   return id;
 };
+
+// One chat entry from a /chat or /resume response: an answer, or a pending interrupt.
+const toEntry = (prompt, data, model) => ({
+  chatPrompt: prompt,
+  botMessage: data.status === 'interrupted' ? undefined : data.query,
+  interrupt: data.status === 'interrupted' ? data.interrupt : null,
+  queryResult: data.queryResult,
+  sql: data.sql,
+  trace: data.trace,
+  threadId: data.thread_id,
+  checkpointId: data.checkpoint_id,
+  examples: data.examples,
+  route: data.route,
+  mode: data.mode,
+  chart: data.chart,
+  llmModel: data.model || model,
+});
 
 const Prompting = () => {
   const [inputPrompt, setInputPrompt] = useState('');
@@ -72,29 +90,14 @@ const Prompting = () => {
               thread_id: threadId,
               user_id: getUserId(),
               mode: localStorage.getItem('agentMode') || 'supervisor',
+              review_sql: localStorage.getItem('reviewSql') === 'true',
             }),
           });
           const data = await response.json();
           if (!response.ok) {
             throw new Error(data.detail || `HTTP ${response.status}`);
           }
-          setChatLog([
-            ...chatLog,
-            {
-              chatPrompt: inputPrompt,
-              botMessage: data.query,
-              queryResult: data.queryResult,
-              sql: data.sql,
-              trace: data.trace,
-              threadId: data.thread_id,
-              checkpointId: data.checkpoint_id,
-              examples: data.examples,
-              route: data.route,
-              mode: data.mode,
-              chart: data.chart,
-              llmModel: data.model || model
-            },
-          ]);
+          setChatLog([...chatLog, toEntry(inputPrompt, data, model)]);
           setErr(false);
         } catch (err) {
           setErr(err);
@@ -112,6 +115,38 @@ const Prompting = () => {
     const storedPrompts = JSON.parse(localStorage.getItem('prompts')) || [];
     setSuggestions(storedPrompts);
   }, []);
+
+  // Answer an interrupt (approve / edit / reject / clarify) and continue the paused turn.
+  const answerInterrupt = async (idx, value) => {
+    const entry = chatLog[idx];
+    const model = localStorage.getItem('selectedModel') || '';
+    setReponseFromAPI(true);
+    try {
+      const response = await fetch(`${API_BASE}/resume`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          thread_id: entry.threadId,
+          interrupt_id: entry.interrupt.id,
+          value,
+          locale: i18n.language,
+          model,
+          user_id: getUserId(),
+          mode: entry.mode || 'supervisor',
+          review_sql: localStorage.getItem('reviewSql') === 'true',
+        }),
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        throw new Error(data.detail || `HTTP ${response.status}`);
+      }
+      setChatLog((log) => log.map((e, i) => (i === idx ? toEntry(e.chatPrompt, data, model) : e)));
+      setErr(false);
+    } catch (e) {
+      setErr(e);
+    }
+    setReponseFromAPI(false);
+  };
 
   const startNewChat = () => {
     setChatLog([]);
@@ -193,7 +228,14 @@ const Prompting = () => {
                           <Avatar bg="#11a27f" className="openaiSVG">
                             <SvgComponent w={41} h={41} />
                           </Avatar>
-                          {chat.botMessage ? (
+                          {chat.interrupt ? (
+                            <InterruptCard
+                              key={chat.interrupt.id}
+                              interrupt={chat.interrupt}
+                              busy={responseFromAPI}
+                              onAnswer={(value) => answerInterrupt(idx, value)}
+                            />
+                          ) : chat.botMessage ? (
                             <div id="botMessage">
                               <BotResponse
                                 response={chat.botMessage}

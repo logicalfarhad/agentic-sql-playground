@@ -21,6 +21,7 @@ from langchain.agents import create_agent
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_core.tools import tool
 from langgraph.runtime import Runtime
+from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
 from app.agent.context import AgentContext
@@ -258,6 +259,25 @@ def profile_table(
         return _db_error(e), None
     if table not in schema:
         return f"ERROR: unknown table '{table}'. Valid tables: {sorted(schema)}", None
+
+    # Human-in-the-loop: profiling scans the whole table, so it needs an explicit OK.
+    # (Runs again on resume - the catalogue lookups above are read-only and repeatable.)
+    try:
+        (est,) = run_readonly(
+            "SELECT reltuples::bigint AS n FROM pg_class WHERE oid = to_regclass(%s)", (table,)
+        )
+    except DB_ERRORS as e:
+        return _db_error(e), None
+    decision = interrupt(
+        {
+            "type": "profile_approval",
+            "table": table,
+            "estimated_rows": max(est["n"], 0),
+            "reason": f"Profiling scans all of '{table}' (about {max(est['n'], 0):,} rows).",
+        }
+    )
+    if (decision or {}).get("action") != "approve":
+        return f"The user declined profiling '{table}'. Don't retry; say so briefly.", None
 
     cols = [
         c

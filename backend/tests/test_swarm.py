@@ -13,8 +13,10 @@ CONFIG = {"configurable": {"thread_id": "s1"}}
 
 async def ask(graph, model, question):
     before = (await graph.aget_state(CONFIG)).values.get("active_agent", "sql_agent")
-    state = await graph.ainvoke(swarm_turn(question), CONFIG, context=AgentContext(model=model))
-    return swarm_result(state, before)
+    state = await graph.ainvoke(
+        swarm_turn(question, before), CONFIG, context=AgentContext(model=model)
+    )
+    return swarm_result(state)
 
 
 async def test_sql_agent_hands_off_to_analyst_and_analyst_stays_active(make_model):

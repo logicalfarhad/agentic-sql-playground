@@ -9,6 +9,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
+from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from app.agent.context import AgentContext
@@ -113,6 +114,24 @@ class ChatRequest(BaseModel):
     user_id: UserId = "anonymous"
     # Multi-agent design: a central supervisor, or a swarm of agents handing off directly.
     mode: Mode = "supervisor"
+    # Human-in-the-loop: pause before every query (costly ones always pause).
+    review_sql: bool = False
+    # Time travel: continue from this earlier checkpoint instead of the thread's latest
+    # state. The turns after it are not lost; the thread forks (see /threads/{id}/history).
+    fork_from: str | None = None
+
+
+class ResumeRequest(BaseModel):
+    """The user's answer to an interrupt (approval, edited SQL, or a clarification)."""
+
+    thread_id: str
+    interrupt_id: str
+    value: dict | str  # e.g. {"action": "approve"}, {"action": "edit", "sql": ...}, "by revenue"
+    locale: Literal["en", "de"] | str = "en"
+    model: str | None = None
+    user_id: UserId = "anonymous"
+    mode: Mode = "supervisor"
+    review_sql: bool = False
 
 
 class ToolStep(BaseModel):
@@ -136,6 +155,9 @@ class ChatResponse(BaseModel):
     thread_id: str
     # Identifies this turn's saved state, so feedback can refer to exactly this answer.
     checkpoint_id: str | None = None
+    # "interrupted": the graph paused for the user. Answer with POST /resume.
+    status: Literal["done", "interrupted"] = "done"
+    interrupt: dict | None = None  # {"id": ..., "type": "sql_approval" | "clarify" | ...}
 
 
 def _jsonable(value):
@@ -164,41 +186,51 @@ async def models() -> dict:
     return {"models": list(s.llm_models), "default": s.default_model}
 
 
-@app.post("/chat", response_model=ChatResponse)
-async def chat(req: ChatRequest, request: Request) -> ChatResponse:
-    """Run one turn: the supervisor delegates to specialist agents in a conversation thread."""
-    s = get_settings()
-    label = req.model or s.default_model
+def _model_for(label: str | None):
+    label = label or get_settings().default_model
     try:
-        model = get_chat_model(resolve_model_id(label))
+        return label, get_chat_model(resolve_model_id(label))
     except UnknownModelError as e:
         raise HTTPException(400, str(e)) from e
     except Exception as e:  # e.g. provider package or API key missing
         raise HTTPException(503, f"Model '{label}' is not available: {e}") from e
 
-    graph, thread_key = await _graph_for(req.mode, request, model, req.locale)
-    thread_id = req.thread_id or str(uuid.uuid4())
-    config = {"configurable": {"thread_id": thread_key(thread_id)}}
-    if req.mode == "swarm":
-        started_with = (await graph.aget_state(config)).values.get("active_agent", DEFAULT_AGENT)
+
+async def _run(graph_input, *, req, label, model, graph, config, thread_id) -> ChatResponse:
+    """Run (or resume) a turn and shape the outcome - an answer, or a pending interrupt."""
+    s = get_settings()
+    context = AgentContext(
+        model=model, locale=req.locale, user_id=req.user_id, review_sql=req.review_sql
+    )
     try:
         result = await graph.ainvoke(
-            new_turn(req.query) if req.mode == "supervisor" else swarm_turn(req.query),
-            context=AgentContext(model=model, locale=req.locale, user_id=req.user_id),
-            config={
-                # The checkpointer loads and saves this thread's state around the run.
-                **config,
-                # Each loop is agent + tools + record_results; leave headroom over the budget.
-                "recursion_limit": 3 * s.max_agent_steps + 10,
-            },
+            graph_input,
+            context=context,
+            # Each loop is agent + tools + record_results; leave headroom over the budget.
+            config={**config, "recursion_limit": 3 * s.max_agent_steps + 10},
         )
     except Exception as e:
         log.exception("agent run failed")
         raise HTTPException(502, f"The agent failed ({e.__class__.__name__}): {e}") from e
 
-    snapshot = await graph.aget_state(config)
+    # Read back from the thread itself (not a fork point we may have been given).
+    snapshot = await graph.aget_state(
+        {"configurable": {"thread_id": config["configurable"]["thread_id"]}}
+    )
+    common = {"model": label, "mode": req.mode, "thread_id": thread_id}
+    if pending := result.get("__interrupt__"):
+        # interrupt() paused the graph; its state is checkpointed until POST /resume.
+        first = pending[0]
+        return ChatResponse(
+            query="",
+            queryResult=False,
+            status="interrupted",
+            interrupt={"id": first.id, **first.value},
+            checkpoint_id=snapshot.config["configurable"].get("checkpoint_id"),
+            **common,
+        )
     if req.mode == "swarm":
-        result = {**swarm_result(result, started_with), "messages": result["messages"]}
+        result = {**swarm_result(result), "messages": result["messages"]}
     rows = result.get("rows")
     return ChatResponse(
         query=result.get("answer") or result["messages"][-1].text,
@@ -209,11 +241,87 @@ async def chat(req: ChatRequest, request: Request) -> ChatResponse:
         route=result.get("route", []),
         analysis=result.get("analysis"),
         chart=result.get("chart"),
-        model=label,
-        mode=req.mode,
-        thread_id=thread_id,
         checkpoint_id=snapshot.config["configurable"].get("checkpoint_id"),
+        **common,
     )
+
+
+@app.post("/chat", response_model=ChatResponse)
+async def chat(req: ChatRequest, request: Request) -> ChatResponse:
+    """Run one turn: the supervisor delegates to specialist agents in a conversation thread."""
+    label, model = _model_for(req.model)
+    graph, thread_key = await _graph_for(req.mode, request, model, req.locale)
+    thread_id = req.thread_id or str(uuid.uuid4())
+    config = {"configurable": {"thread_id": thread_key(thread_id)}}
+    if req.fork_from:
+        config["configurable"]["checkpoint_id"] = req.fork_from
+    if req.mode == "supervisor":
+        graph_input = new_turn(req.query)
+    else:
+        started_with = (await graph.aget_state(config)).values.get("active_agent", DEFAULT_AGENT)
+        graph_input = swarm_turn(req.query, started_with)
+    return await _run(
+        graph_input,
+        req=req,
+        label=label,
+        model=model,
+        graph=graph,
+        config=config,
+        thread_id=thread_id,
+    )
+
+
+@app.post("/resume", response_model=ChatResponse)
+async def resume(req: ResumeRequest, request: Request) -> ChatResponse:
+    """Continue a paused turn with the user's answer to its interrupt."""
+    label, model = _model_for(req.model)
+    graph, thread_key = await _graph_for(req.mode, request, model, req.locale)
+    config = {"configurable": {"thread_id": thread_key(req.thread_id)}}
+    state = await graph.aget_state(config)
+    pending = {i.id for task in state.tasks for i in task.interrupts}
+    if req.interrupt_id not in pending:
+        raise HTTPException(409, "Nothing is waiting for this answer (already answered?).")
+    # Command(resume=...) feeds the value back as the return value of interrupt().
+    return await _run(
+        Command(resume={req.interrupt_id: req.value}),
+        req=req,
+        label=label,
+        model=model,
+        graph=graph,
+        config=config,
+        thread_id=req.thread_id,
+    )
+
+
+@app.get("/threads/{thread_id}/history")
+async def history(thread_id: str, request: Request, mode: Mode = "supervisor") -> list[dict]:
+    """Completed turns of a thread, newest first - each a checkpoint you can fork from.
+
+    Time travel: POST /chat with `fork_from=<checkpoint_id>` asks a new question as if the
+    later turns never happened (they remain in the history as another branch).
+    """
+    model = None
+    if mode == "swarm":  # the swarm graph is compiled with a model, but won't call it here
+        _, model = _model_for(None)
+    graph, thread_key = await _graph_for(mode, request, model, "en")
+    turns = []
+    async for snap in graph.aget_state_history(
+        {"configurable": {"thread_id": thread_key(thread_id)}}
+    ):
+        messages = snap.values.get("messages") or []
+        if snap.next or not messages or messages[-1].type != "ai":
+            continue  # only checkpoints where a turn had finished
+        humans = [m.text for m in messages if m.type == "human" and m.name != HARNESS]
+        turns.append(
+            {
+                "checkpoint_id": snap.config["configurable"]["checkpoint_id"],
+                "question": humans[-1] if humans else "",
+                "answer": snap.values.get("answer") or messages[-1].text,
+                "turns_so_far": len(humans),
+                "created_at": snap.created_at,
+            }
+        )
+    return turns
 
 
 class FeedbackRequest(BaseModel):
@@ -248,7 +356,7 @@ async def feedback(req: FeedbackRequest, request: Request) -> dict:
         raise HTTPException(404, "Unknown thread or checkpoint.")
     values = snapshot.values
     if req.mode == "swarm":  # the swarm keeps no per-turn fields; read them from history
-        values = {**values, **swarm_result(values, DEFAULT_AGENT)}
+        values = {**values, **swarm_result(values)}
     question, sql = values.get("question"), values.get("sql")
     if not question or not sql:
         raise HTTPException(404, "No answered SQL question in this thread to learn from.")

@@ -38,7 +38,14 @@ from pydantic import Field
 
 from app.agent.context import AgentContext
 from app.agent.graph import LANGUAGES, tool_trace, turn_start
-from app.agent.tools import describe_table, find_values, list_tables, lookup_glossary, run_sql
+from app.agent.tools import (
+    ask_user,
+    describe_table,
+    find_values,
+    list_tables,
+    lookup_glossary,
+    run_sql,
+)
 from app.agent.workers import fallback_chart, profile_table, summarize_rows
 
 AGENTS = ("sql_agent", "analyst", "profiler")
@@ -49,6 +56,8 @@ class SwarmState(AgentState):
     # Which agent handles the next message. Checkpointed, so a follow-up question goes
     # straight back to whoever was talking last - the defining trait of a swarm.
     active_agent: str
+    # Who was active when the current turn began (for the route; survives interrupts).
+    turn_started_with: str
 
 
 def make_handoff_tool(agent: str, when: str):
@@ -115,6 +124,7 @@ questions about the business data itself, transfer to sql_agent.""",
 
 TOOLS = {
     "sql_agent": [
+        ask_user,
         list_tables,
         lookup_glossary,
         find_values,
@@ -162,16 +172,14 @@ def build_swarm(
     return builder.compile(checkpointer=checkpointer, store=store)
 
 
-def swarm_turn(question: str) -> dict:
-    """Input for one user turn. Nothing to reset: the outcome is read from the history."""
-    return {"messages": [HumanMessage(question)]}
+def swarm_turn(question: str, started_with: str) -> dict:
+    """Input for one user turn. The outcome is read from the history afterwards."""
+    return {"messages": [HumanMessage(question)], "turn_started_with": started_with}
 
 
-def swarm_result(state: dict, started_with: str) -> dict:
-    """Pull the turn's outcome out of the shared message history (no per-turn fields here).
-
-    `started_with` is the active agent before the turn (read from the checkpoint).
-    """
+def swarm_result(state: dict) -> dict:
+    """Pull the turn's outcome out of the shared message history."""
+    started_with = state.get("turn_started_with") or DEFAULT_AGENT
     messages = state["messages"]
     turn = messages[turn_start(messages) :]
     tool_msgs = [m for m in turn if isinstance(m, ToolMessage)]

@@ -686,3 +686,57 @@ nav svg {
 .agent-examples ul {
   margin: 4px 0 0;
 }
+
+/* Phase 4: human-in-the-loop cards */
+.hitl-card {
+  border: 1px solid #f0c27b;
+  background: #fff8ec;
+  border-radius: 8px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 15px;
+  width: 100%;
+}
+.hitl-card p {
+  margin: 0;
+}
+.hitl-title {
+  font-weight: 600;
+  color: #8a4b00;
+}
+.hitl-card textarea {
+  width: 100%;
+  font-family: ui-monospace, Menlo, monospace;
+  border: 1px solid #d8e1e5;
+}
+.hitl-actions,
+.hitl-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.hitl-row input {
+  flex: 1;
+  min-width: 0;
+  border: 1px solid #d8e1e5;
+  border-radius: 6px;
+  padding: 4px 8px;
+}
+.hitl-card button {
+  border: 1px solid #005b7f;
+  background: #fff;
+  color: #005b7f;
+  border-radius: 6px;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+.hitl-card button.primary {
+  background: #005b7f;
+  color: #fff;
+}
+.hitl-card button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

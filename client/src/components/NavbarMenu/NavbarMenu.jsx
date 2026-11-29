@@ -16,6 +16,12 @@ const NavbarMenu = () => {
   const [models, setModels] = useState([]);
   // Multi-agent design used by the backend: central supervisor, or a swarm with handoffs.
   const [mode, setMode] = useState(localStorage.getItem('agentMode') || 'supervisor');
+  // Human-in-the-loop: ask before every query (expensive ones always ask).
+  const [reviewSql, setReviewSql] = useState(localStorage.getItem('reviewSql') === 'true');
+  const handleReviewChange = (e) => {
+    setReviewSql(e.target.checked);
+    localStorage.setItem('reviewSql', String(e.target.checked));
+  };
   const handleModeChange = (e) => {
     setMode(e.target.value);
     localStorage.setItem('agentMode', e.target.value);
@@ -80,6 +86,14 @@ const NavbarMenu = () => {
                   <option value="supervisor">Supervisor</option>
                   <option value="swarm">Swarm</option>
                 </Form.Select>
+                <Form.Check
+                  type="switch"
+                  id="reviewSqlSwitch"
+                  className="ms-3 mb-0 text-nowrap"
+                  label="Review SQL"
+                  checked={reviewSql}
+                  onChange={handleReviewChange}
+                />
               </Form.Group>
               }
             </Nav>

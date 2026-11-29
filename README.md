@@ -113,6 +113,31 @@ calls in the shared history and tried to call it (a tool it doesn't have), then 
 off. Choose a supervisor when you need central control, budgets and auditing; choose a swarm for
 conversational flows where the active agent should keep the user until it hands over.
 
+## Human-in-the-loop (Phase 4)
+
+The graph can pause with `interrupt(payload)`. Its state is checkpointed, `/chat` returns
+`status: "interrupted"` with the payload, and `POST /resume` continues with
+`Command(resume={interrupt_id: value})`. The value becomes the return value of `interrupt()`.
+
+| Interrupt | Raised in | When | The user can |
+|---|---|---|---|
+| `sql_approval` | `run_sql` tool | EXPLAIN cost > `SQL_APPROVAL_COST` (100k), or **Review SQL** is on | run, **edit the SQL** then run, or reject |
+| `clarify` | `ask_user` tool | The question is ambiguous and no sensible default exists | pick an option or type an answer |
+| `profile_approval` | `profile_table` tool | Always: profiling scans whole tables | approve or cancel |
+
+Things worth knowing:
+
+- **Risk-based gating.** Typical Pagila queries cost under 15k and run straight away; an accidental
+  cross join (about 16M) waits. Asking for approval on everything trains people to click "yes".
+- **Resume re-runs the node from its start.** Code before `interrupt()` runs twice, so it must be
+  safe to repeat. Here it is validation, `EXPLAIN` and catalogue reads, all read-only.
+- **Interrupts work through nesting**: a tool inside the SQL agent, inside the supervisor's worker
+  node, or inside a swarm agent. The inner graph resumes from its own checkpoint and does not call
+  the model again.
+- **Time travel**: `GET /threads/{id}/history` lists finished turns as checkpoints. `POST /chat` with
+  `fork_from=<checkpoint_id>` asks a new question from that point. Later turns stay in history on
+  the old branch.
+
 **Ollama + Docker:** the backend container reaches Ollama at `host.docker.internal:11434`, so
 Ollama must listen on all interfaces (`OLLAMA_HOST=0.0.0.0`, e.g. via
 `systemctl edit ollama`). Running the backend with `uv` (below) works with the default setup.
@@ -154,7 +179,7 @@ cd client && npm ci && npm start    # http://localhost:3000, talks to localhost:
 | 1 ✅ | Tool-calling SQL agent (LangGraph), SQL validation, self-correction, semantic layer | ReAct, function calling, structured output, guardrails |
 | 2 ✅ | Checkpointer + long-term store, pgvector few-shot / value linking | Short- vs long-term memory, agentic RAG |
 | 3 ✅ | Supervisor + SQL / Analyst / Viz / Profiler sub-agents (Geo deferred) | Multi-agent patterns, handoffs, subgraphs |
-| 4 | Clarifying questions, query approval, editable SQL | Human-in-the-loop, `interrupt()`, time travel |
+| 4 ✅ | Clarifying questions, query approval, editable SQL | Human-in-the-loop, `interrupt()`, time travel |
 | 5 | DB tools as an MCP server | MCP |
 | 6 | Viz agent as a remote A2A service | Agent-to-agent protocol |
 | 7 | BIRD Mini-Dev evals, tracing | Evals, observability |

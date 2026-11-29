@@ -5,6 +5,7 @@ import json
 from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
+from langgraph.types import Command
 
 from app.agent.context import AgentContext
 from app.agent.supervisor import build_supervisor, enforce_rules, new_turn
@@ -145,7 +146,10 @@ def test_chart_spec_is_validated_against_the_data():
     assert validate_chart(pie, many).chart_type == "bar"  # too many slices for a pie
 
 
-def test_profile_table_reports_nulls_and_distincts():
+def test_profile_table_reports_nulls_and_distincts(monkeypatch):
+    from app.agent import workers
+
+    monkeypatch.setattr(workers, "interrupt", lambda payload: {"action": "approve"})
     call = {"name": "profile_table", "args": {"table": "rental"}, "id": "1", "type": "tool_call"}
     msg = profile_table.invoke(call)
     assert msg.content.startswith("rental: ")
@@ -164,7 +168,14 @@ async def test_profiler_runs_as_prebuilt_agent(make_model):
             route("FINISH"),
         ]
     )
-    _, result = await run(model, "Profile the category table")
+    graph, paused = await run(model, "Profile the category table")
+    (pending,) = paused["__interrupt__"]
+    assert pending.value["type"] == "profile_approval" and pending.value["table"] == "category"
+    result = await graph.ainvoke(
+        Command(resume={pending.id: {"action": "approve"}}),
+        {"configurable": {"thread_id": "t1"}},
+        context=AgentContext(model=model),
+    )
     assert result["route"] == ["profiler"]
     assert {r["column"] for r in result["rows"]} >= {"category_id", "name"}
     assert result["trace"][0]["tool"] == "profile_table"

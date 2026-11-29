@@ -21,6 +21,7 @@ from typing import Annotated
 
 from langchain.tools import ToolRuntime
 from langchain_core.tools import tool
+from langgraph.types import interrupt
 from psycopg import errors as pg_errors
 from psycopg_pool import PoolTimeout
 from pydantic import Field
@@ -149,29 +150,87 @@ def lookup_glossary(
     return _to_json(hits)
 
 
+def estimate_cost(sql: str) -> tuple[float, float]:
+    """Planner estimate (total cost, rows) via EXPLAIN - the query itself does not run."""
+    plan = run_readonly(f"EXPLAIN (FORMAT JSON) {sql}")[0]["QUERY PLAN"][0]["Plan"]
+    return plan["Total Cost"], plan["Plan Rows"]
+
+
 @tool(response_format="content_and_artifact")
 def run_sql(
     sql: Annotated[str, Field(description="One PostgreSQL SELECT statement.")],
+    runtime: ToolRuntime[AgentContext],
 ) -> tuple[str, dict | None]:
     """Execute one read-only PostgreSQL SELECT query and return the result.
 
-    A LIMIT is added automatically if missing. If you get an error, read it carefully,
-    fix the query and try again.
+    A LIMIT is added automatically if missing. Expensive queries are shown to the user
+    for approval first. If you get an error, read it carefully, fix the query and try again.
     """
+    settings = get_settings()
     try:
-        safe_sql = validate_sql(sql, max_rows=get_settings().max_result_rows)
+        safe_sql = validate_sql(sql, max_rows=settings.max_result_rows)
+        cost, _ = estimate_cost(safe_sql)
     except UnsafeSQLError as e:
         return f"ERROR (query rejected before execution): {e}", None
+    except DB_ERRORS as e:
+        return _db_error(e), None
+
+    # Human-in-the-loop, gated by risk: only expensive queries (or every query, if the user
+    # asked to review SQL) pause the graph. Approval on everything leads to rubber-stamping.
+    # NOTE: on resume this tool runs again from the top - everything above is read-only
+    # and repeatable, which is what makes that safe.
+    review = getattr(runtime.context, "review_sql", False)
+    user_edited = False
+    if review or cost > settings.sql_approval_cost:
+        decision = interrupt(
+            {
+                "type": "sql_approval",
+                "sql": safe_sql,
+                "estimated_cost": round(cost),
+                "reason": "You asked to review SQL before it runs."
+                if review and cost <= settings.sql_approval_cost
+                else f"This query looks expensive (planner cost {cost:,.0f}).",
+            }
+        )
+        action = (decision or {}).get("action", "reject")
+        if action == "reject":
+            note = (decision or {}).get("comment") or "no reason given"
+            message = (
+                f"The user rejected this query ({note}). Do not run it again unchanged; "
+                "ask what they want instead, or answer without it."
+            )
+            return message, None
+        if action == "edit":
+            try:
+                safe_sql = validate_sql(decision.get("sql", ""), max_rows=settings.max_result_rows)
+            except UnsafeSQLError as e:
+                return f"ERROR (the user's edited query was rejected): {e}", None
+            user_edited = True
 
     try:
-        rows = run_readonly(safe_sql, max_rows=get_settings().max_result_rows)
+        rows = run_readonly(safe_sql, max_rows=settings.max_result_rows)
     except DB_ERRORS as e:
         return _db_error(e), None
 
     preview = rows[:PREVIEW_ROWS]
     more = f" (showing first {PREVIEW_ROWS})" if len(rows) > PREVIEW_ROWS else ""
-    content = f"{len(rows)} row(s){more}:\n{_to_json(preview)}"
+    edited = " (the user edited the query; this is the edited result)" if user_edited else ""
+    content = f"{len(rows)} row(s){more}{edited}:\n{_to_json(preview)}"
     return content, {"sql": safe_sql, "rows": rows}
+
+
+@tool
+def ask_user(
+    question: Annotated[str, Field(description="A short clarifying question")],
+    options: Annotated[list[str], Field(description="2-4 likely answers the user can pick from")],
+) -> str:
+    """Ask the user a clarifying question and wait for the answer.
+
+    Only when the question is ambiguous in a way that changes the result (e.g. "best
+    customers": by revenue or by number of rentals?) and no sensible default exists.
+    """
+    answer = interrupt({"type": "clarify", "question": question, "options": options})
+    return f"The user answered: {answer}"
 
 
 @tool
@@ -238,4 +297,4 @@ async def remember(
     return f"Saved: {fact}"
 
 
-TOOLS = [list_tables, describe_table, lookup_glossary, find_values, run_sql, remember]
+TOOLS = [list_tables, describe_table, lookup_glossary, find_values, ask_user, run_sql, remember]
