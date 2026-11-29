@@ -17,8 +17,8 @@ from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 
+from app.agent import deep, planner, supervisor
 from app.agent import graph as sql_graph
-from app.agent import supervisor
 from app.agent.context import AgentContext
 from app.agent.graph import tool_trace
 from app.agent.toolset import Toolset
@@ -49,7 +49,17 @@ def build_graphs(toolset: Toolset | None = None) -> dict:
     return {
         "sql": sql_graph.build_graph(InMemorySaver(), InMemoryStore(), toolset=toolset),
         "supervisor": supervisor.build_supervisor(InMemorySaver(), InMemoryStore(), toolset),
+        "planner": planner.build_planner(InMemorySaver(), InMemoryStore(), toolset),
+        "deep": deep.build_deep_agent(InMemorySaver(), InMemoryStore(), toolset),
     }
+
+
+NEW_TURN = {
+    "sql": sql_graph.new_turn,
+    "supervisor": supervisor.new_turn,
+    "planner": planner.new_turn,
+    "deep": deep.new_turn,
+}
 
 
 def _auto_answer(pending) -> Any:
@@ -60,7 +70,7 @@ def _auto_answer(pending) -> Any:
 
 
 async def _invoke(graph, case: Case, model: BaseChatModel, config: dict) -> tuple[dict, int]:
-    new_turn = sql_graph.new_turn if case.target == "sql" else supervisor.new_turn
+    new_turn = NEW_TURN[case.target]
     ctx = AgentContext(model=model)
     result = await graph.ainvoke(new_turn(case.question), config, context=ctx)
     pauses = 0
@@ -103,7 +113,7 @@ async def run_case(
     usage = UsageCounter()
     config = {
         "configurable": {"thread_id": f"{run_id}-{case.id}"},
-        "recursion_limit": 60,
+        "recursion_limit": 100,  # the deep agent's loop has more nodes per step
         "callbacks": [usage],
         # Shows up on the trace (Phoenix), so a failing case is one click from its spans.
         "metadata": {"eval_run": run_id, "eval_case": case.id},
@@ -167,6 +177,11 @@ async def run_case(
         "tokens_out": usage.tokens_out,
         "tool_calls": len(trace),
         "tool_errors": sum(not t["ok"] for t in trace),
+        # Phase 8: reviews that sent the agent back, retries on the bigger model, cache hits.
+        "reflections": sum(t["tool"].startswith("reflect:") for t in trace),
+        "reviews": [t["args"]["problem"] for t in trace if t["tool"].startswith("reflect:")],
+        "escalated": any(t["args"].get("escalated_to") for t in trace if "args" in t),
+        "cache_hits": sum(t["tool"] == "sql_cache" for t in trace),
         "pauses": pauses,
         "route": result.get("route"),
         "sql": result.get("sql"),
@@ -207,6 +222,9 @@ def summarize(records: list[dict]) -> dict:
         "errors": sum(r["error"] is not None for r in records),
         "gold_errors": sum(r["gold_error"] is not None for r in records),
         "tool_error_pct": _pct(sum(r["tool_errors"] for r in records), tool_calls),
+        # Older result files have no reflection fields: .get keeps them comparable.
+        "reflected_pct": _pct(sum(bool(r.get("reflections")) for r in records), len(records)),
+        "escalated": sum(bool(r.get("escalated")) for r in records),
         "llm_calls_mean": round(statistics.mean(r["llm_calls"] for r in records), 1)
         if records
         else None,

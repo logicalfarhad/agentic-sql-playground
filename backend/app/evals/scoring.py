@@ -17,6 +17,7 @@ midnight timestamps == dates, strings stripped.
 import itertools
 import json
 import math
+import re
 from datetime import date, datetime, time
 from decimal import Decimal
 
@@ -91,11 +92,15 @@ def relaxed_match(pred: list[dict] | None, gold: list[dict]) -> bool:
     return False
 
 
+_THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}\b)")
+
+
 def contains_match(answer: str, pred: list[dict] | None, gold: list[dict]) -> bool:
     """Every gold value appears (case-insensitively) in the answer or the agent's rows."""
     if not gold:
         return False
     haystack = (answer + " " + json.dumps(pred or [], default=str, ensure_ascii=False)).lower()
+    haystack = _THOUSANDS.sub("", haystack)  # "16,044" in prose matches 16044
     values = [norm(v, 2) for row in gold for v in row.values() if v is not None]
     return bool(values) and all(str(v).lower() in haystack for v in values)
 

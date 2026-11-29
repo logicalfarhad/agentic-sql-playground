@@ -18,7 +18,8 @@ class Case:
     id: str
     question: str
     gold_sql: str | None = None
-    target: Literal["sql", "supervisor"] = "sql"
+    # Which design runs it. `--design` reruns the "sql" cases through planner or deep.
+    target: Literal["sql", "supervisor", "planner", "deep"] = "sql"
     match: Literal["rows", "contains"] = "rows"
     expect: dict = field(default_factory=dict)
     tags: tuple[str, ...] = ()

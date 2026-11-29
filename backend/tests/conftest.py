@@ -54,5 +54,6 @@ def route(next_: str) -> AIMessage:
 
 
 def via_sql(*messages: AIMessage) -> list[AIMessage]:
-    """One turn that the supervisor sends to the SQL agent and then finishes."""
-    return [route("sql_agent"), *messages, route("FINISH")]
+    """One turn that the supervisor sends to the SQL agent (a rule, no LLM call) and then
+    finishes (the LLM router decides)."""
+    return [*messages, route("FINISH")]

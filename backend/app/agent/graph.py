@@ -1,7 +1,10 @@
 r"""The Phase 1 SQL agent: a hand-built ReAct loop in LangGraph.
 
-    START -> recall -> retrieve_schema -> agent --(tool calls)--------> tools -> record_results -> agent -> ...
+    START -> recall --(cache hit)--> cached_sql -> tools -> record_results -> agent -> END
+               \-> retrieve_schema -> agent --(tool calls)--------> tools -> record_results -> agent -> ...
                              |--(SQL in text, never run)--> nudge -> agent
+                             |--(answer after a query)----> reflect --(problem)--> agent
+                             |                                      \--(ok)------> END
                              \--(final answer)------------> END
 
 We build the graph explicitly instead of using `create_agent(...)` so every moving part is
@@ -23,6 +26,13 @@ Concepts shown here:
   * Schema retrieval (Phase 7): for a large database the harness - not the model - searches
     the schema for the question's likely tables before the first LLM call. Deterministic
     retrieval is more reliable than hoping a small model calls the search tool itself.
+  * Reflection (Phase 8): before an answer based on a query leaves the graph, `reflect`
+    reviews it (deterministic checks, optionally an LLM critic) and sends problems back to
+    the agent once. With `escalation_model` set, the retry runs on a stronger model: a
+    small model answers most questions, the big one only the ones that failed review.
+  * Semantic SQL cache (Phase 8): a question that means the same as a verified example
+    (same literals, high similarity) skips the tool loop - `cached_sql` runs the stored
+    query through the normal tools (approval gate included) and the model only answers.
   * Step budget: a hard cap on LLM calls so a confused model can't loop forever; when it
     is hit the agent must answer with what it has. `recursion_limit` is the backstop.
 """
@@ -33,14 +43,19 @@ from typing import Literal
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately, trim_messages
 from langchain_core.tools import BaseTool
+from langgraph.cache.memory import InMemoryCache
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
 from langgraph.runtime import Runtime
 from langgraph.store.base import BaseStore
+from langgraph.types import CachePolicy, Command
 
+from app.agent.cache import cache_hit
 from app.agent.context import AgentContext
+from app.agent.llm import get_chat_model, resolve_model_id
 from app.agent.memory import EXAMPLES_NS, facts_ns, user_examples_ns
+from app.agent.reflection import check, critique
 from app.agent.semantic import load_semantic_layer
 from app.agent.toolset import Toolset, local_toolset
 from app.config import get_settings
@@ -93,6 +108,9 @@ class AgentState(MessagesState):
     user_facts: list[str]
     # Filled by `retrieve_schema` for large databases (Phase 7).
     schema_hint: str
+    # Reflection (Phase 8): reviews done this turn, and whether we moved to the big model.
+    reflections: int
+    escalated: bool
 
 
 async def recall(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
@@ -107,7 +125,7 @@ async def recall(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
     hits = []
     for namespace in (EXAMPLES_NS, user_examples_ns(user_id)):
         hits += await store.asearch(
-            namespace, query=state["question"], limit=settings.few_shot_examples
+            namespace, query=question_of(state), limit=settings.few_shot_examples
         )
     # score is None when the store has no vector index (then results are just recent items).
     hits = [h for h in hits if h.score is None or h.score >= settings.min_example_score]
@@ -115,7 +133,7 @@ async def recall(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
     facts = await store.asearch(facts_ns(user_id), limit=20)
     return {
         "examples": [
-            {"question": h.value["question"], "sql": h.value["sql"]}
+            {"question": h.value["question"], "sql": h.value["sql"], "score": h.score}
             for h in hits[: settings.few_shot_examples]
         ],
         "user_facts": [f.value["text"] for f in facts],
@@ -123,6 +141,38 @@ async def recall(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
 
 
 _TABLE_COUNT = re.compile(r"of (\d+) tables")
+
+
+def question_of(state: AgentState) -> str:
+    """This turn's question (callers that build the input by hand may only send messages)."""
+    return state.get("question") or state["messages"][turn_start(state["messages"])].text
+
+
+def route_after_recall(state: AgentState) -> Literal["cached_sql", "retrieve_schema"]:
+    hit = cache_hit(question_of(state), state.get("examples") or [])
+    return "cached_sql" if hit else "retrieve_schema"
+
+
+def cached_sql(state: AgentState) -> dict:
+    """Run a verified example's SQL without asking the model: a tool call made by the harness.
+
+    It goes through the same ToolNode as the model's calls, so the approval gate, row limit
+    and result recording all still apply.
+    """
+    hit = cache_hit(question_of(state), state["examples"])
+    call = {"name": "run_sql", "args": {"sql": hit["sql"]}, "id": "cache-1", "type": "tool_call"}
+    return {
+        "messages": [
+            AIMessage(
+                "",
+                tool_calls=[call],
+                name=HARNESS,
+                additional_kwargs={
+                    "cache_hit": {"question": hit["question"], "score": round(hit["score"], 3)}
+                },
+            )
+        ]
+    }
 
 
 def make_retrieve_schema(search: BaseTool):
@@ -139,7 +189,7 @@ def make_retrieve_schema(search: BaseTool):
         if settings.schema_retrieval == "off" or small_schema:
             return {"schema_hint": ""}
         try:
-            hint = str(await search.ainvoke({"query": state["question"]}))
+            hint = str(await search.ainvoke({"query": question_of(state)}))
         except Exception:  # noqa: BLE001 - retrieval is an optimisation; never fail the turn
             return {"schema_hint": ""}
         found = _TABLE_COUNT.search(hint)
@@ -188,16 +238,23 @@ def tool_trace(messages: list) -> list[dict]:
     """The current turn's tool calls: which tool, with which arguments, and whether it failed."""
     messages = messages[turn_start(messages) :]
     calls = {c["id"]: c for m in messages if isinstance(m, AIMessage) for c in m.tool_calls}
-    return [
-        {
-            "tool": m.name,
-            "args": calls.get(m.tool_call_id, {}).get("args", {}),
-            # Our tools return "ERROR ..."; LangChain marks invalid calls with status="error".
-            "ok": m.status != "error" and not str(m.content).lower().startswith("error"),
-        }
-        for m in messages
-        if isinstance(m, ToolMessage)
-    ]
+    trace = []
+    for m in messages:
+        if isinstance(m, ToolMessage):
+            trace.append(
+                {
+                    "tool": m.name,
+                    "args": calls.get(m.tool_call_id, {}).get("args", {}),
+                    # Our tools return "ERROR ..."; LangChain marks invalid calls status="error".
+                    "ok": m.status != "error" and not str(m.content).lower().startswith("error"),
+                }
+            )
+        elif m.type == "ai" and (hit := m.additional_kwargs.get("cache_hit")):
+            trace.append({"tool": "sql_cache", "args": hit, "ok": True})
+        elif m.type == "human" and (review := m.additional_kwargs.get("reflection")):
+            # A review that sent the agent back: shown in "How I got this" like a step.
+            trace.append({"tool": f"reflect:{review['check']}", "args": review, "ok": True})
+    return trace
 
 
 def _history(state: AgentState) -> list:
@@ -250,7 +307,8 @@ async def agent_step(
             )
         )
 
-    response = await ctx.model.bind_tools(tools).ainvoke(messages)
+    model = escalation_model() if state.get("escalated") else ctx.model
+    response = await (model or ctx.model).bind_tools(tools).ainvoke(messages)
 
     if over_budget and response.tool_calls:
         # The model ignored the instruction - drop the tool calls so the loop ends.
@@ -275,14 +333,63 @@ def record_results(state: AgentState) -> dict:
 _SQL_IN_TEXT = re.compile(r"```sql|^\s*(SELECT|WITH)\s", re.IGNORECASE | re.MULTILINE)
 
 
-def route_after_agent(state: AgentState) -> Literal["tools", "nudge", "__end__"]:
+def route_after_agent(state: AgentState) -> Literal["tools", "nudge", "reflect", "__end__"]:
     last = state["messages"][-1]
     if isinstance(last, AIMessage) and last.tool_calls:
         return "tools"
-    within_budget = state.get("llm_calls", 0) < get_settings().max_agent_steps - 1
+    s = get_settings()
+    within_budget = state.get("llm_calls", 0) < s.max_agent_steps - 1
     if not state.get("rows") and within_budget and _SQL_IN_TEXT.search(last.text or ""):
         return "nudge"
+    if (
+        s.reflection != "off"
+        and state.get("rows") is not None  # a query ran this turn: there is something to check
+        and state.get("reflections", 0) < s.max_reflections
+        and within_budget
+    ):
+        return "reflect"
     return END
+
+
+def escalation_model():
+    """The stronger model for retries and reviews, or None if there is none configured."""
+    label = get_settings().escalation_model
+    return get_chat_model(resolve_model_id(label)) if label else None
+
+
+async def reflect(
+    state: AgentState, runtime: Runtime[AgentContext]
+) -> Command[Literal["agent", "__end__"]]:
+    """Review the answer; send a problem back to the agent (once), or let the answer out."""
+    s = get_settings()
+    answer = state["messages"][-1].text or ""
+    args = (question_of(state), state.get("sql"), state.get("rows"), answer)
+    count = state.get("reflections", 0) + 1
+    problem, source = check(*args), "checks"
+    if problem is None and s.reflection == "critic" and state.get("rows"):
+        # A stronger critic catches more of the small model's mistakes than self-review.
+        critic = escalation_model() or runtime.context.model
+        problem, source = await critique(critic, *args), "critic"
+    if problem is None:
+        return Command(goto=END, update={"reflections": count})
+    escalate = bool(s.escalation_model) and not state.get("escalated")
+    review = {"check": source, "problem": problem}
+    if escalate:
+        review["escalated_to"] = s.escalation_model
+    feedback = HumanMessage(
+        f"Review of your answer: {problem}\nFix the query if needed (run_sql), then answer "
+        "the question again.",
+        name=HARNESS,
+        additional_kwargs={"reflection": review},
+    )
+    return Command(
+        goto="agent",
+        update={
+            "messages": [feedback],
+            "reflections": count,
+            "escalated": bool(state.get("escalated")) or escalate,
+        },
+    )
 
 
 def nudge(_: AgentState) -> dict:
@@ -315,20 +422,29 @@ def build_graph(
     builder.add_node("tools", ToolNode(tools, awrap_tool_call=traced_tool_call))
     builder.add_node("record_results", record_results)
     builder.add_node("nudge", nudge)
+    builder.add_node("reflect", reflect)
 
+    builder.add_node("cached_sql", cached_sql)
     builder.add_edge(START, "recall")
+    builder.add_conditional_edges("recall", route_after_recall)
+    builder.add_edge("cached_sql", "tools")
     if "search_tables" in toolset.tools:
-        builder.add_node("retrieve_schema", make_retrieve_schema(toolset.tools["search_tables"]))
-        builder.add_edge("recall", "retrieve_schema")
-        builder.add_edge("retrieve_schema", "agent")
+        search = make_retrieve_schema(toolset.tools["search_tables"])
+        # Node cache (Phase 8): the same question searches the schema only once.
+        policy = CachePolicy(
+            key_func=lambda state: f"{get_settings().schema_retrieval}:{question_of(state)}",
+            ttl=3600,
+        )
+        builder.add_node("retrieve_schema", search, cache_policy=policy)
     else:
-        builder.add_edge("recall", "agent")
+        builder.add_node("retrieve_schema", lambda _: {"schema_hint": ""})
+    builder.add_edge("retrieve_schema", "agent")
     # Like the prebuilt `tools_condition`, plus the unexecuted-SQL check.
     builder.add_conditional_edges("agent", route_after_agent)
     builder.add_edge("nudge", "agent")
     builder.add_edge("tools", "record_results")
     builder.add_edge("record_results", "agent")
-    return builder.compile(checkpointer=checkpointer, store=store)
+    return builder.compile(checkpointer=checkpointer, store=store, cache=InMemoryCache())
 
 
 def new_turn(question: str) -> dict:
@@ -340,6 +456,8 @@ def new_turn(question: str) -> dict:
         "rows": None,
         "llm_calls": 0,
         "schema_hint": "",
+        "reflections": 0,
+        "escalated": False,
     }
 
 

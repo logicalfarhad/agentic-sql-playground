@@ -12,8 +12,16 @@ Harness guardrails around the LLM's decision, in code:
   * a worker needing data (analyst, viz) can't run before there are rows,
   * no worker runs twice in one turn (prevents ping-pong loops),
   * a routing budget per turn, and a rule-based fallback if structured output fails.
+
+Phase 8 - rules first, LLM for the rest (routing). Most routing decisions are obvious from
+the words of the question: almost everything starts with sql_agent, "plot ..." needs viz,
+"why ... / what stands out" needs the analyst. `rule_route` makes those decisions in code
+(free, instant, deterministic) and only the ambiguous ones go to the LLM router. That saves
+at least one model call per turn and fixes a real eval failure: the LLM sent "what stands
+out?" to viz instead of the analyst.
 """
 
+import re
 from typing import Literal
 
 from langchain_core.messages import HumanMessage, SystemMessage
@@ -46,8 +54,47 @@ rows and a numeric column (rankings, time series, breakdowns).
 - profiler: data-quality checks of whole tables (missing values, distinct counts, odd \
 values). Only when the user asks to profile/check data quality - it is expensive.
 
+Examples: "Plot revenue per month" -> sql_agent, then viz. "Which categories earn most, and \
+what stands out?" -> sql_agent, then analyst (explaining is the analyst's job, not viz's). \
+"How many films are rated G?" -> sql_agent, then FINISH.
+
 Rules: never call the same specialist twice in one turn. FINISH as soon as the question is \
 answered; don't add specialists the question doesn't need."""
+
+# Words that make a specialist's job explicit (English and German). Deliberately narrow: a
+# rule that fires wrongly is worse than asking the LLM.
+INTENTS = {
+    "viz": re.compile(
+        r"\b(chart|plot|graph|visuali[sz]e|visuali[sz]ation|diagram|diagramm|grafik|zeichne)",
+        re.IGNORECASE,
+    ),
+    "analyst": re.compile(
+        r"\b(why|explain|stands? out|insights?|interpret|takeaways?|recommend|what does .+ mean"
+        r"|warum|erkl[äa]r|auff[äa]llig|bedeutet|empfehl)",
+        re.IGNORECASE,
+    ),
+    "profiler": re.compile(
+        r"\b(profile|profiling|data[- ]quality|datenqualit[äa]t)", re.IGNORECASE
+    ),
+}
+
+
+def intents(question: str) -> set[str]:
+    """Specialists the question explicitly asks for."""
+    return {worker for worker, pattern in INTENTS.items() if pattern.search(question)}
+
+
+def rule_route(state: "SupervisorState") -> str | None:
+    """The next worker when the words of the question decide it; None = ask the LLM."""
+    done = state.get("route") or []
+    wanted = intents(state["question"])
+    if not done:
+        return "profiler" if "profiler" in wanted else "sql_agent"
+    if state.get("rows"):
+        for worker in ("viz", "analyst"):
+            if worker in wanted and worker not in done:
+                return worker
+    return None
 
 
 class Route(BaseModel):
@@ -112,17 +159,21 @@ def enforce_rules(choice: str, state: SupervisorState) -> str:
     return choice
 
 
-async def supervisor(
-    state: SupervisorState, runtime: Runtime[AgentContext]
-) -> Command[Literal["sql_agent", "analyst", "viz", "profiler", "__end__"]]:
+async def _llm_route(state: SupervisorState, model) -> str:
     try:
-        router = runtime.context.model.with_structured_output(Route, include_raw=True)
+        router = model.with_structured_output(Route, include_raw=True)
         out = await router.ainvoke([SystemMessage(SUPERVISOR_PROMPT), HumanMessage(_status(state))])
         # Small models sometimes answer just "viz" instead of JSON: use the name if it is one.
         choice = out["parsed"].next if out["parsed"] else _bare_choice(out["raw"].text)
     except Exception:  # noqa: BLE001 - e.g. the model call itself failed
         choice = None
-    choice = choice or _fallback(state)
+    return choice or _fallback(state)
+
+
+async def supervisor(
+    state: SupervisorState, runtime: Runtime[AgentContext]
+) -> Command[Literal["sql_agent", "analyst", "viz", "profiler", "__end__"]]:
+    choice = rule_route(state) or await _llm_route(state, runtime.context.model)
     choice = enforce_rules(choice, state)
     if choice == "FINISH":
         return Command(goto=END)

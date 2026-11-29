@@ -42,6 +42,7 @@ const toEntry = (prompt, data, model) => ({
   route: data.route,
   mode: data.mode,
   chart: data.chart,
+  plan: data.plan,
   llmModel: data.model || model,
 });
 
@@ -251,6 +252,7 @@ const Prompting = () => {
                                 route={chat.route}
                                 mode={chat.mode}
                                 chart={chat.chart}
+                                plan={chat.plan}
                                 userId={getUserId()}
                               />
                             </div>

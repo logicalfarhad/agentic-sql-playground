@@ -18,7 +18,7 @@ import Tooltip from '@mui/material/Tooltip';
 
 
 
-const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, sql, trace, threadId, checkpointId, userId, examples, route, chart, mode }) => {
+const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, sql, trace, threadId, checkpointId, userId, examples, route, chart, mode, plan }) => {
   const [feedback, setFeedback] = useState(null); // null | 'saving' | 'saved' | 'error'
 
   // Thumbs-up stores this question->SQL pair as a few-shot example the agent can reuse.
@@ -149,7 +149,7 @@ const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, 
       
 
       <br />
-      {!isButtonVisible && (sql || (trace && trace.length > 0) || (route && route.length > 0)) && (
+      {!isButtonVisible && (sql || (trace && trace.length > 0) || (route && route.length > 0) || (plan && plan.length > 0)) && (
         <details className="agent-details">
           <summary>
             How I got this ({route && route.length ? `${route.length} specialist${route.length > 1 ? 's' : ''}, ` : ''}
@@ -165,6 +165,19 @@ const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, 
                 </li>
               ))}
             </ol>
+          )}
+          {plan && plan.length > 0 && (
+            <div className="agent-examples">
+              {mode === 'deep' ? 'The agent\'s todo list' : 'Plan'}:
+              <ol>
+                {plan.map((p, i) => (
+                  <li key={i}>
+                    {p.step || p.content} <em>({p.status})</em>
+                    {p.sql && <pre className="agent-sql">{p.sql}</pre>}
+                  </li>
+                ))}
+              </ol>
+            </div>
           )}
           {route && route.length > 0 && (
             <div className="agent-examples">

@@ -44,7 +44,6 @@ async def test_supervisor_chains_sql_viz_and_analyst(make_model):
     }
     model = make_model(
         [
-            route("sql_agent"),
             tool_call("run_sql", {"sql": CATEGORY_REVENUE}, "c1"),
             AIMessage("Travel earns the most."),
             route("viz"),
@@ -64,7 +63,6 @@ async def test_supervisor_chains_sql_viz_and_analyst(make_model):
 async def test_context_isolation_keeps_tool_chatter_out_of_supervisor_thread(make_model):
     model = make_model(
         [
-            route("sql_agent"),
             tool_call("list_tables", {}, "c1"),
             tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM film"}, "c2"),
             AIMessage("1000 films."),
@@ -77,10 +75,9 @@ async def test_context_isolation_keeps_tool_chatter_out_of_supervisor_thread(mak
     assert [t["tool"] for t in result["trace"]] == ["list_tables", "run_sql"]
 
 
-async def test_guardrail_redirects_analyst_without_data_to_sql_agent(make_model):
+async def test_guardrail_stops_a_repeated_worker(make_model):
     model = make_model(
         [
-            route("analyst"),  # wrong: no rows yet -> enforced to sql_agent
             tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM film"}, "c1"),
             AIMessage("1000 films."),
             route("sql_agent"),  # repeat -> enforced FINISH
@@ -93,8 +90,7 @@ async def test_guardrail_redirects_analyst_without_data_to_sql_agent(make_model)
 async def test_invalid_routing_output_falls_back_to_rules(make_model):
     model = make_model(
         [
-            AIMessage("I think the SQL agent should go"),  # not JSON -> fallback: sql_agent
-            AIMessage("Hello!"),
+            AIMessage("Hello!"),  # the first hop is a rule: sql_agent, no LLM call
             AIMessage("still not json"),  # fallback after a worker ran: FINISH
         ]
     )
@@ -106,10 +102,9 @@ async def test_invalid_routing_output_falls_back_to_rules(make_model):
 async def test_bare_worker_name_instead_of_json_is_accepted(make_model):
     model = make_model(
         [
-            AIMessage("sql_agent"),  # gemma4 sometimes answers like this instead of JSON
             tool_call("run_sql", {"sql": CATEGORY_REVENUE}, "c1"),
             AIMessage("Travel earns the most."),
-            AIMessage("`viz`"),
+            AIMessage("`viz`"),  # gemma4 sometimes answers like this instead of JSON
             AIMessage("not a chart spec"),  # viz falls back to its rule-based chart
             AIMessage("FINISH"),
         ]
@@ -123,7 +118,6 @@ async def test_follow_up_hands_previous_sql_to_the_sql_agent(make_model):
     graph = build_supervisor(InMemorySaver(), InMemoryStore())
     first = make_model(
         [
-            route("sql_agent"),
             tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM film"}, "c1"),
             AIMessage("1000 films."),
             route("FINISH"),
@@ -178,7 +172,6 @@ def test_profile_table_reports_nulls_and_distincts(monkeypatch):
 async def test_profiler_runs_as_prebuilt_agent(make_model):
     model = make_model(
         [
-            route("profiler"),
             tool_call("profile_table", {"table": "category"}, "p1"),
             AIMessage("category has 16 rows and no missing values."),
             route("FINISH"),

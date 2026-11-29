@@ -59,6 +59,24 @@ class Settings(BaseSettings):
     schema_retrieval_k: int = 8
     schema_retrieval_min_tables: int = 30
 
+    # --- Reflection and model escalation (Phase 8) ------------------------------------
+    # Review an answer based on a query before it leaves the SQL agent: "checks" =
+    # deterministic (empty/NULL result, numbers not in the result), "critic" = checks plus an
+    # LLM review of the SQL. A failed review sends the agent back `max_reflections` times.
+    reflection: Literal["off", "checks", "critic"] = "checks"
+    max_reflections: int = 1
+    # A label from llm_models. Retries after a failed review (and the critic) use this
+    # stronger model: a cascade - the small model answers, the big one fixes. Empty = off.
+    escalation_model: str = ""
+
+    # --- Caching (Phase 8, app/agent/cache.py) ------------------------------------------
+    # Exact-match LLM response cache: off, memory (per process) or sqlite (llm_cache_path).
+    llm_cache: Literal["off", "memory", "sqlite"] = "off"
+    llm_cache_path: str = ".cache/llm.sqlite"
+    # Semantic SQL cache: a verified example at least this similar, with the same literals,
+    # answers by re-running its SQL. Above 1 = off.
+    sql_cache_min_score: float = 0.88
+
     # --- Tracing (Phase 7) --------------------------------------------------------------
     # OpenTelemetry collector of Arize Phoenix, e.g. http://localhost:6006. Empty = off.
     tracing_endpoint: str = ""

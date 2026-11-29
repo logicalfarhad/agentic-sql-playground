@@ -14,7 +14,7 @@ const NavbarMenu = () => {
   const location = useLocation();
   const [selectedModel, setSelectedModel] = useState(localStorage.getItem('selectedModel') || '');
   const [models, setModels] = useState([]);
-  // Multi-agent design used by the backend: central supervisor, or a swarm with handoffs.
+  // Agent design used by the backend: supervisor, swarm, plan-and-execute or deep agent.
   const [mode, setMode] = useState(localStorage.getItem('agentMode') || 'supervisor');
   // Human-in-the-loop: ask before every query (expensive ones always ask).
   const [reviewSql, setReviewSql] = useState(localStorage.getItem('reviewSql') === 'true');
@@ -85,6 +85,8 @@ const NavbarMenu = () => {
                 <Form.Select id="modeSelect" aria-label="Select multi-agent design" value={mode} onChange={handleModeChange}>
                   <option value="supervisor">Supervisor</option>
                   <option value="swarm">Swarm</option>
+                  <option value="planner">Plan and execute</option>
+                  <option value="deep">Deep agent</option>
                 </Form.Select>
                 <Form.Check
                   type="switch"

@@ -13,6 +13,8 @@ from langgraph.store.memory import InMemoryStore
 from langgraph.types import Command
 from pydantic import BaseModel, Field
 
+from app.agent import deep, planner
+from app.agent.cache import configure_llm_cache
 from app.agent.context import AgentContext
 from app.agent.graph import HARNESS
 from app.agent.llm import UnknownModelError, get_chat_model, resolve_model_id
@@ -42,10 +44,11 @@ async def lifespan(app: FastAPI):
     # in-process memory that is lost on restart.
     memory = None
     setup_tracing("backend")  # before any HTTP client exists, so MCP/A2A calls are traced
+    configure_llm_cache()
     app.state.toolset = await _load_toolset()
     try:
         memory = await open_memory(get_settings())
-        app.state.graph = build_supervisor(memory.checkpointer, memory.store, app.state.toolset)
+        _build_graphs(app, memory.checkpointer, memory.store)
         app.state.memory_backend = "postgres" + (
             " + vector search"
             if memory.semantic_search
@@ -76,10 +79,24 @@ def _toolset(app: FastAPI) -> Toolset:
     return getattr(app.state, "toolset", None) or local_toolset()
 
 
+def _build_graphs(app: FastAPI, checkpointer, store) -> None:
+    """Compile every design once; they share the checkpointer, store and tools.
+
+    (The swarm is compiled per request: its agents are built around the request's model.)
+    """
+    toolset = _toolset(app)
+    app.state.graph = build_supervisor(checkpointer, store, toolset)
+    app.state.graphs = {
+        "supervisor": app.state.graph,
+        "planner": planner.build_planner(checkpointer, store, toolset),
+        "deep": deep.build_deep_agent(checkpointer, store, toolset),
+    }
+
+
 async def _use_in_memory(app: FastAPI) -> None:
     store = InMemoryStore()
     await seed_examples(store)
-    app.state.graph = build_supervisor(InMemorySaver(), store, _toolset(app))
+    _build_graphs(app, InMemorySaver(), store)
     app.state.memory_backend = "in-memory"
 
 
@@ -123,7 +140,10 @@ async def schema() -> list[dict]:
 UserId = Annotated[str, Field(pattern=USER_ID_PATTERN)]
 
 
-Mode = Literal["supervisor", "swarm"]
+# Agent designs: a central supervisor and a swarm (Phase 3), plan-and-execute and a deep
+# agent (Phase 8). Each keeps its own threads (their states have different shapes).
+Mode = Literal["supervisor", "swarm", "planner", "deep"]
+TURN_INPUT = {"supervisor": new_turn, "planner": planner.new_turn, "deep": deep.new_turn}
 
 
 class ChatRequest(BaseModel):
@@ -173,6 +193,9 @@ class ChatResponse(BaseModel):
     mode: Mode = "supervisor"
     analysis: str | None = None  # the analyst's explanation, if it ran
     chart: dict | None = None  # chart spec from the viz agent: chart_type, x, y, title, ...
+    # The plan: planner steps {step, status, sql, answer} or the deep agent's todos
+    # {content, status}.
+    plan: list[dict] | None = None
     model: str
     thread_id: str
     # Identifies this turn's saved state, so feedback can refer to exactly this answer.
@@ -196,6 +219,8 @@ async def _graph_for(mode: Mode, request: Request, model, locale: str):
     supervisor_graph = await get_graph(request)
     if mode == "supervisor":
         return supervisor_graph, lambda thread_id: thread_id
+    if mode in ("planner", "deep"):
+        return request.app.state.graphs[mode], lambda thread_id: f"{mode}-{thread_id}"
     swarm = build_swarm(
         model,
         locale,
@@ -233,7 +258,13 @@ async def _run(graph_input, *, req, label, model, graph, config, thread_id) -> C
             graph_input,
             context=context,
             # Each loop is agent + tools + record_results; leave headroom over the budget.
-            config={**config, "recursion_limit": 3 * s.max_agent_steps + 10},
+            # The deep agent has its own, larger model-call budget (and middleware nodes).
+            config={
+                **config,
+                "recursion_limit": 4 * deep.MAX_MODEL_CALLS
+                if req.mode == "deep"
+                else 3 * s.max_agent_steps + 10,
+            },
         )
     except Exception as e:
         log.exception("agent run failed")
@@ -267,9 +298,18 @@ async def _run(graph_input, *, req, label, model, graph, config, thread_id) -> C
         route=result.get("route", []),
         analysis=result.get("analysis"),
         chart=result.get("chart"),
+        plan=_plan(req.mode, result),
         checkpoint_id=snapshot.config["configurable"].get("checkpoint_id"),
         **common,
     )
+
+
+def _plan(mode: Mode, result: dict) -> list[dict] | None:
+    if mode == "planner":
+        return planner.plan_view(result)
+    if mode == "deep":
+        return result.get("todos") or None
+    return None
 
 
 @app.post("/chat", response_model=ChatResponse)
@@ -285,8 +325,8 @@ async def chat(req: ChatRequest, request: Request) -> ChatResponse:
     }
     if req.fork_from:
         config["configurable"]["checkpoint_id"] = req.fork_from
-    if req.mode == "supervisor":
-        graph_input = new_turn(req.query)
+    if req.mode in TURN_INPUT:
+        graph_input = TURN_INPUT[req.mode](req.query)
     else:
         started_with = (await graph.aget_state(config)).values.get("active_agent", DEFAULT_AGENT)
         graph_input = swarm_turn(req.query, started_with)

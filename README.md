@@ -20,6 +20,9 @@ backend, MCP server, Viz agent ──OpenTelemetry──► Phoenix (:6006, trac
 scripts/evals.py ──► the same graphs, scored on Pagila golden questions and BIRD Mini-Dev
 ```
 
+The UI's **Agents** menu picks one of four agent designs over the same tools: a supervisor with
+sub-agents, a swarm (Phase 3), plan-and-execute and a deep agent (Phase 8).
+
 | Folder | What |
 |---|---|
 | `backend/` | FastAPI app + LangGraph agent (Python 3.12, managed with `uv`). |
@@ -259,22 +262,28 @@ fallback ended the turn without drawing a chart.
 
 ```bash
 cd backend
-uv run python -m scripts.evals pagila                          # 27 golden questions
+uv run python -m scripts.evals pagila                          # 31 golden questions
 uv run python -m scripts.evals pagila --judge "gemma4 (local)"  # + LLM-as-judge
 uv run python -m scripts.evals bird --limit 50                 # BIRD Mini-Dev sample
 uv run python -m scripts.evals bird --limit 50 --schema-retrieval off    # A/B a feature
 uv run python -m scripts.evals pagila --baseline evals/baselines/pagila-qwen3-5-9b-local.jsonl \
     --fail-under 80                                            # regression gate for CI
+# Phase 8: other designs and harness settings, same cases
+uv run python -m scripts.evals pagila --design planner         # or deep
+uv run python -m scripts.evals pagila --reflection critic --escalate "gemma4 26b (local)"
+uv run python -m scripts.evals pagila --cache                  # replay unchanged model calls
 ```
 
 Two suites run through the **real graphs** (same tools, same guardrails), each case in a fresh
 thread with empty long-term memory, interrupts answered automatically:
 
-- **Pagila golden set** (`backend/evals/golden/pagila.yaml`): 27 questions users actually ask,
+- **Pagila golden set** (`backend/evals/golden/pagila.yaml`): 31 questions users actually ask,
   each with a gold SQL query and/or trajectory expectations. They cover value linking
   ("Deutschland"), semantic-layer metrics (store revenue goes through the rented copy, not the
   cashier), time series, anti-joins, German questions, small talk, a `DELETE` request and
-  supervisor routing (chart → `viz`, "what stands out" → `analyst`).
+  supervisor routing (chart → `viz`, "what stands out" → `analyst`). Phase 8 added four
+  compound questions (two independent queries in one), where planning should help. The Phase 7
+  results below are for the first 27.
 - **BIRD Mini-Dev** (500 questions over 11 databases, 75 tables), the standard text-to-SQL
   benchmark. `scripts/load_bird.py` loads its PostgreSQL version into a `bird` database and
   turns BIRD's column descriptions into `COMMENT`s. `DATASET=bird` gives the agent a thin
@@ -341,7 +350,9 @@ the Viz agent's model call appears inside the supervisor's trace.
 What the first trace showed: one chart question made **10 tool calls and 67 HTTP requests** to
 the MCP server, because `MultiServerMCPClient` opens a new MCP session (initialize handshake)
 for every tool call. Stateless and robust, but a long-lived session would cut most of those
-requests. This is the kind of finding tracing is for.
+requests. This is the kind of finding tracing is for. (Phase 8 measured what it costs: 17 ms
+per call with a new session vs 3 ms with a long-lived one, about 0.14 s on a 10 s question,
+so it stays as it is. See "What not to optimise" below.)
 
 Phoenix listens on `127.0.0.1` only and runs without login: traces contain prompts and query
 results. Noise is trimmed: no raw HTTP spans for Ollama calls (the LLM spans cover them), no
@@ -370,6 +381,151 @@ no linkable columns configured.
 **Ollama + Docker:** the backend container reaches Ollama at `host.docker.internal:11434`, so
 Ollama must listen on all interfaces (`OLLAMA_HOST=0.0.0.0`, e.g. via
 `systemctl edit ollama`). Running the backend with `uv` (below) works with the default setup.
+
+## Agent harness design (Phase 8)
+
+The model is one part of an agent. The **harness** around it decides what the model sees, which
+decisions it makes at all, what is checked before an answer leaves, and what is computed only
+once. Phase 8 adds five harness techniques, each measured with the Phase 7 evals.
+
+### Routing: rules first, the LLM for the rest (`supervisor.py`)
+
+Most routing decisions are obvious from the words of the question. `rule_route` makes them in
+code: every question starts with `sql_agent`, "plot / chart / Diagramm" adds `viz`, "why /
+explain / what stands out / warum" adds `analyst`, "profile / data quality" goes to `profiler`.
+Only the ambiguous decisions ("should this ranking get a chart?") still go to the LLM router. That
+is free and deterministic, it saves at least one model call per turn, and it fixes the Phase 7
+routing failure: "what stands out?" now always reaches the analyst. The keyword lists are kept
+narrow on purpose, because a rule that fires wrongly is worse than asking the LLM.
+
+### Reflection and model escalation (`reflection.py`, `graph.py`)
+
+Before an answer based on a query leaves the SQL agent, a `reflect` node reviews it. If the review
+finds a problem, the agent gets the problem back as feedback and **one** more try
+(`MAX_REFLECTIONS`).
+
+```
+agent --(answer after a query)--> reflect --(problem)--> agent      (one more try)
+                                          \--(ok)-------> END
+```
+
+| `REFLECTION` | Review | Cost |
+|---|---|---|
+| `off` | none | - |
+| `checks` (default) | Deterministic: empty result, all-NULL result (an aggregate over no rows), **numbers in the answer that the result doesn't support** | free |
+| `critic` | Checks, then an LLM reviews question + SQL + rows + answer for semantic errors (a filter nobody asked for, a missing one, wrong aggregation, ranking without ORDER BY) | one model call per answer |
+
+The number check is the useful one. A number passes if a result value rounds to it, a ratio
+matches it as a percentage, or (for small results) it is the sum or difference of two values.
+So "388 in total" from 178 and 210 passes, and "Action is $780.98 ahead of Family" fails when the
+real gap is $2,790.98. It verifies the model's arithmetic instead of forbidding it. Both
+hallucinations the Phase 7 judge found ("stores 0 and 3-500", the analyst's wrong difference)
+are now caught in code, before the user sees them. The analyst worker runs the same check on its
+explanation.
+
+**Escalation (a model cascade).** With `ESCALATION_MODEL="gemma4 26b (local)"`, a retry after a
+failed review runs on the bigger model, and the critic uses it too. The small, fast model
+answers most questions, and the big one is paid for only when a review fails.
+
+**Limits.** A model reviewing its own work shares its blind spots, so self-critique tends either
+to rubber-stamp or to "fix" correct answers. A stronger critic model helps. Every review also
+adds latency. The evals decide whether to keep it on (results below).
+
+### Plan-and-execute (`planner.py`, mode `planner`)
+
+```
+START -> plan --(Send, one per step)--> step  ┐
+                                        step  ├─> synthesize -> END
+                                        step  ┘
+```
+
+One structured-output call splits the question into 1-4 standalone sub-questions. Each runs
+through the SQL agent in its own context, **in parallel** (LangGraph `Send` plus a reducer
+that collects the step results). A final call writes the answer from the step answers only. A
+single-step plan skips that call. Guardrails clean the plan: no blanks, no duplicates, at most 4
+steps, and a failed plan falls back to the question itself.
+
+This is a *workflow*: the developer fixed its shape. It wins on compound questions whose parts
+are independent ("How many films are rated G, and how many NC-17?"). It can't use step 1's result
+to shape step 2; that would need a replanner after each step, or an agent.
+
+### Deep agent (`deep.py`, mode `deep`)
+
+This is the harness design behind Claude Code, Manus and LangChain's `deepagents`: a ReAct loop
+whose tools give it what a plain loop lacks on long tasks. It is built from LangChain v1
+`create_agent` and middleware, so every part is visible:
+
+| Ingredient | Here |
+|---|---|
+| Planning as a tool | `write_todos` (`TodoListMiddleware`): the plan lives in state, gets rewritten as the agent learns, and the UI shows it |
+| Sub-agents with isolated context | `task(subagent="sql_analyst")` runs the SQL agent on one standalone question; `task(subagent="analyst", file=...)` explains a saved result. The 10+ tool calls stay inside the sub-agent |
+| A scratch filesystem | Query results go to virtual files (`result_1.json`, in graph state, checkpointed with the thread). The agent sees "42 rows saved to result_2.json" and reads only what it needs with `read_file` (context offloading). Files survive the turn, so follow-ups can reuse them |
+| Middleware | `RequestModel` (swaps in the request's model, `wrap_model_call`), `TraceTools` (records every tool call, `wrap_tool_call`), `ModelCallLimitMiddleware` (25 calls per turn) |
+
+**Workflow or agent?** The supervisor routes between fixed workers. The planner plans once and fans
+out. The deep agent plans, delegates and revises as it goes. Each step along that line is more
+flexible and needs more model calls and a model that is better at tool use. The table below
+shows what that costs on a 9B local model.
+
+### Caching (`cache.py`)
+
+| Cache | Level | Key | Risk, and how it is handled |
+|---|---|---|---|
+| **LLM response cache** (`LLM_CACHE=memory\|sqlite`, evals: `--cache`) | Model call | Exact prompt + model settings (bound tools included) | Hides changes in the model or prompt. Off by default. For replaying unchanged eval runs, never for measuring latency. Deserialisation is allowlisted to generations and messages. |
+| **Node cache** (LangGraph `CachePolicy`) | Graph node `retrieve_schema` | Retrieval mode + question | Low: the schema doesn't change while the app runs; 1 h TTL. |
+| **Semantic SQL cache** (`SQL_CACHE_MIN_SCORE=0.88`) | Whole tool loop | A verified 👍 example at least that similar **and with the same literals** | Cache the SQL, never the answer: the query runs again, so the numbers stay current. It goes through the normal tool node, so the approval gate still applies. The model then makes one call instead of about five. |
+
+Why the literal guard matters, measured with `embeddinggemma`:
+
+| Pair | Cosine similarity |
+|---|---|
+| "How many films are rated PG-13?" / "How many PG-13 films are there?" | 0.947 |
+| "How many films are rated PG-13?" / "Count the films with rating PG-13" | 0.891 |
+| "Top 5 actors by number of films" / "Top 10 actors by number of films" | **0.882** |
+| "Total revenue in 2024?" / "Total revenue in 2025?" | 0.833 |
+| "Revenue per store" / "How much revenue did each store make?" | 0.734 |
+
+A different question ("top 10" vs "top 5") scores almost as high as a true paraphrase, and a real
+paraphrase can score lower than that. No threshold separates them. So a cache hit also needs the
+same numbers, quoted values and names in both questions. Below that bar a similar example is
+still useful, as a few-shot example (Phase 2) that the model adapts.
+
+### What not to optimise
+
+Tracing showed 67 HTTP requests to the MCP server for one chart question: `MultiServerMCPClient`
+opens a new session per tool call. Measured: 17 ms per call with a new session vs 3 ms on a
+long-lived session, about 0.14 s on a 10 s question. A
+long-lived session would also break trace propagation, because its HTTP requests run in the
+session's own task, outside the caller's trace context. Not worth it. Measure first.
+
+### Results
+
+Pagila golden set, 31 questions, qwen3.5:9b, thinking off:
+
+| Run | Passed | EX relaxed | Answers reviewed | Model calls | Tokens | p50 |
+|---|---|---|---|---|---|---|
+| Rule-first routing, reflection `off` | 90.3 % | 75.0 % | - | 4.5 | 12.1k | 6.5 s |
+| Rule-first routing, reflection `checks` | 87.1 % | 71.4 % | 32 % | 5.0 | 14.5k | 6.7 s |
+
+(EX relaxed is lower than Phase 7's 91.7 % because the four new compound questions are scored by
+`contains`, not by rows.) Rule-first routing passes both routing cases, including the Phase 7
+failure.
+
+Reading the reviewed answers mattered more than the averages:
+
+- **Real catches:** for monthly revenue 2025 the answer said 26,255.84 where the data says
+  26,254.84, and the number check sent it back.
+- **False alarms with a pattern:** most flags were column totals ("1,000 films in all
+  languages") that the first version of the check couldn't verify. The one regression
+  (customers per store) was a bug in the check: it compared against the first 200 rows only,
+  so a correct "500 stores" looked made up. Both are fixed now (column totals are accepted, and
+  the real row count is passed), with tests. The `checks` row above is from before the fix,
+  so it understates the check. Rerun it before deciding whether `checks` stays the default.
+- **Still to measure:** `critic`, escalation, the planner and deep designs on the compound
+  questions, and BIRD-50 with and without reflection. These runs were in progress when this
+  phase was committed:
+  `uv run python -m scripts.evals pagila --design planner` (or `deep`, `--reflection critic`,
+  `bird --limit 50 --reflection checks`).
 
 ## Run it
 
@@ -405,6 +561,8 @@ VIZ_AGENT_URL=http://localhost:8002 uv run uvicorn app.main:app --port 4000
 docker compose up -d phoenix
 TRACING_ENDPOINT=http://localhost:6006 uv run uvicorn app.main:app --port 4000
 uv run python -m scripts.evals pagila
+# optional, Phase 8: answer review with an LLM critic, retries on the bigger model
+REFLECTION=critic ESCALATION_MODEL="gemma4 26b (local)" uv run uvicorn app.main:app --port 4000
 ```
 
 ### Frontend dev server
@@ -425,7 +583,7 @@ cd client && npm ci && npm start    # http://localhost:3000, talks to localhost:
 | 5 ✅ | DB tools as an MCP server; the agent discovers them over MCP | MCP tools/resources/prompts, transports, host vs server responsibilities |
 | 6 ✅ | Viz agent as a remote A2A service with its own model | A2A: Agent Cards, tasks, artifacts; MCP vs A2A; trust boundaries |
 | 7 ✅ | Golden set + BIRD Mini-Dev evals, LLM-as-judge, Phoenix tracing across MCP/A2A, schema retrieval | Offline evals, execution accuracy, trajectory checks, observability, hybrid retrieval |
-| 8 | Planning, reflection, deep-agent variant, caching, routing | Agent harness design |
+| 8 ✅ | Rule-first routing, reflection + model escalation, plan-and-execute, deep agent, three caches | Agent harness design: workflows vs agents, self-correction, cascades, caching trade-offs |
 
 ## Licence
 

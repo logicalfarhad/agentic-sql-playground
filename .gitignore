@@ -40,3 +40,4 @@ __pycache__/
 # Eval datasets (downloaded, not committed)
 /data/
 /backend/evals/results/
+/backend/.cache/

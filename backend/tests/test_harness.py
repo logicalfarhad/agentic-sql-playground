@@ -1,0 +1,413 @@
+"""Phase 8: routing rules, reflection, escalation, plan-and-execute, the deep agent, caching."""
+
+import json
+
+import pytest
+from langchain_core.embeddings import Embeddings
+from langchain_core.globals import set_llm_cache
+from langchain_core.messages import AIMessage, HumanMessage
+from langchain_core.outputs import ChatGeneration, ChatResult
+from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.store.memory import InMemoryStore
+
+from app.agent import graph as sql_graph
+from app.agent.cache import SQLiteLLMCache, cache_hit, literals, same_literals
+from app.agent.context import AgentContext
+from app.agent.deep import build_deep_agent
+from app.agent.deep import new_turn as deep_turn
+from app.agent.graph import build_graph, new_turn
+from app.agent.memory import EXAMPLES_NS
+from app.agent.planner import build_planner, clean_plan, plan_view
+from app.agent.planner import new_turn as planner_turn
+from app.agent.reflection import check, unsupported_numbers
+from app.agent.supervisor import build_supervisor, intents, rule_route
+from app.agent.supervisor import new_turn as supervisor_turn
+from app.config import get_settings
+from app.evals.scoring import contains_match
+from tests.conftest import ScriptedChatModel, route, scripted, tool_call
+
+COUNT_G = "SELECT COUNT(*) AS n FROM film WHERE rating = 'G'"  # 178
+CATEGORY_REVENUE = """SELECT c.name, SUM(p.amount) AS revenue FROM payment p
+JOIN rental r USING (rental_id) JOIN inventory i USING (inventory_id)
+JOIN film_category fc USING (film_id) JOIN category c USING (category_id)
+GROUP BY c.name ORDER BY revenue DESC"""
+
+
+def ctx(model):
+    return AgentContext(model=model)
+
+
+async def ask(graph, turn, model, thread="t1"):
+    return await graph.ainvoke(turn, {"configurable": {"thread_id": thread}}, context=ctx(model))
+
+
+# --- routing: rules first, LLM for the rest -----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("question", "expected"),
+    [
+        ("Plot the number of films per rating", {"viz"}),
+        ("Which categories earn most, and what stands out?", {"analyst"}),
+        ("Zeige ein Diagramm und erkläre den Trend", {"viz", "analyst"}),
+        ("Profile the customer table", {"profiler"}),
+        ("How many films are rated G?", set()),
+    ],
+)
+def test_intents(question, expected):
+    assert intents(question) == expected
+
+
+def test_rule_route():
+    q = "Which categories earn most, and what stands out?"
+    assert rule_route({"question": q, "route": []}) == "sql_agent"
+    assert rule_route({"question": q, "route": ["sql_agent"], "rows": [{"a": 1}]}) == "analyst"
+    assert rule_route({"question": q, "route": ["sql_agent", "analyst"], "rows": [{}]}) is None
+    assert rule_route({"question": "How many films?", "route": ["sql_agent"], "rows": [{}]}) is None
+    assert rule_route({"question": "Profile the film table", "route": []}) == "profiler"
+
+
+async def test_explain_question_reaches_the_analyst_without_llm_routing(make_model):
+    model = make_model(
+        [
+            tool_call("run_sql", {"sql": CATEGORY_REVENUE}, "c1"),
+            AIMessage("Sports earns the most."),
+            AIMessage("Sports leads; the spread between categories is small."),
+            route("FINISH"),  # the only routing decision left to the LLM
+        ]
+    )
+    graph = build_supervisor(InMemorySaver(), InMemoryStore())
+    result = await ask(
+        graph, supervisor_turn("Which categories earn most, and what stands out?"), model
+    )
+    assert result["route"] == ["sql_agent", "analyst"]
+    assert result["answer"].startswith("Sports leads")
+
+
+# --- reflection ---------------------------------------------------------------------------
+
+
+def test_unsupported_numbers_catches_hallucinations_and_accepts_arithmetic():
+    rows = [{"rating": "G", "n": 178}, {"rating": "NC-17", "n": 210}]
+    assert unsupported_numbers("178 G and 210 NC-17 films, 388 in total.", rows) == []
+    assert unsupported_numbers("There are 1,000 G films.", rows) == ["1,000"]
+    gap = [{"c": "Action", "v": 26505.44}, {"c": "Family", "v": 23714.46}]
+    assert unsupported_numbers("Action is $780.98 ahead of Family.", gap) == ["780.98"]
+    assert unsupported_numbers("Action is $2,790.98 ahead of Family.", gap) == []
+    stores = [{"store": 1, "n": 526}, {"store": 2, "n": 473}]
+    assert unsupported_numbers("Stores 0 and 3-500 have no customers.", stores) == ["500"]
+    shares = [{"avg": 5.117369, "share": 0.2301}]
+    assert unsupported_numbers("Average 5.12 (23% of films) in 2025.", shares, "in 2025") == []
+    assert unsupported_numbers("About 1.2 million rentals.", shares) == []  # scaled: not checked
+
+
+def test_check_flags_empty_and_null_results():
+    assert check("q", "SELECT 1", None, "Hello!") is None  # no query ran: nothing to check
+    assert "no rows" in check("q", "SELECT ...", [], "None found.")
+    assert "NULL" in check("q", "SELECT SUM(x)", [{"sum": None}], "Nothing.")
+    assert check("q", "SELECT ...", [{"n": 178}], "There are 178.") is None
+
+
+async def test_reflection_sends_a_wrong_answer_back_once(make_model):
+    model = make_model(
+        [
+            tool_call("run_sql", {"sql": COUNT_G}, "c1"),
+            AIMessage("There are 1,780 G films."),  # misreads the result
+            AIMessage("There are 178 G films."),  # after the review
+        ]
+    )
+    result = await ask(build_graph(), new_turn("How many G films?"), model)
+    assert result["messages"][-1].text == "There are 178 G films."
+    assert result["reflections"] == 1  # one review; the retry's answer goes out
+    steps = sql_graph.tool_trace(result["messages"])
+    assert [s["tool"] for s in steps] == ["run_sql", "reflect:checks"]
+    assert "1,780" in steps[1]["args"]["problem"]
+
+
+async def test_reflection_gives_up_after_max_reflections(make_model):
+    model = make_model(
+        [
+            tool_call("run_sql", {"sql": COUNT_G}, "c1"),
+            AIMessage("There are 1,780 G films."),
+            AIMessage("Still 1,780."),  # wrong again: the budget of one review is spent
+        ]
+    )
+    result = await ask(build_graph(), new_turn("How many G films?"), model)
+    assert result["messages"][-1].text == "Still 1,780."
+    assert result["reflections"] == 1
+
+
+async def test_reflection_off_lets_the_answer_out(make_model, monkeypatch):
+    monkeypatch.setattr(get_settings(), "reflection", "off")
+    model = make_model(
+        [tool_call("run_sql", {"sql": COUNT_G}, "c1"), AIMessage("There are 1,780 G films.")]
+    )
+    result = await ask(build_graph(), new_turn("How many G films?"), model)
+    assert result["messages"][-1].text == "There are 1,780 G films."
+
+
+async def test_critic_finds_what_checks_cannot(make_model, monkeypatch):
+    monkeypatch.setattr(get_settings(), "reflection", "critic")
+    model = make_model(
+        [
+            tool_call("run_sql", {"sql": COUNT_G + " AND length > 60"}, "c1"),
+            AIMessage("There are 156 G films."),  # numbers fine; the filter is the problem
+            AIMessage(json.dumps({"ok": False, "problem": "The length filter was not asked for."})),
+            tool_call("run_sql", {"sql": COUNT_G}, "c2"),
+            AIMessage("There are 178 G films."),
+        ]
+    )
+    result = await ask(build_graph(), new_turn("How many G films?"), model)
+    assert result["messages"][-1].text == "There are 178 G films."
+    steps = [s["tool"] for s in sql_graph.tool_trace(result["messages"])]
+    assert steps == ["run_sql", "reflect:critic", "run_sql"]
+
+
+async def test_failed_review_escalates_to_the_bigger_model(make_model, monkeypatch):
+    big = scripted(AIMessage("There are 178 G films."))
+    monkeypatch.setattr(get_settings(), "escalation_model", "big")
+    monkeypatch.setattr(sql_graph, "escalation_model", lambda: big)
+    small = make_model(
+        [tool_call("run_sql", {"sql": COUNT_G}, "c1"), AIMessage("There are 1,780 G films.")]
+    )
+    result = await ask(build_graph(), new_turn("How many G films?"), small)
+    assert result["escalated"] and result["messages"][-1].text == "There are 178 G films."
+    review = sql_graph.tool_trace(result["messages"])[-1]
+    assert review["args"]["escalated_to"] == "big"
+
+
+async def test_analyst_numbers_are_reviewed(make_model):
+    model = make_model(
+        [
+            tool_call("run_sql", {"sql": CATEGORY_REVENUE}, "c1"),
+            AIMessage("Sports earns the most."),
+            AIMessage("Sports is 99,999.99 ahead of the rest."),  # made up
+            AIMessage("Sports leads; categories are close together."),
+            route("FINISH"),
+        ]
+    )
+    graph = build_supervisor(InMemorySaver(), InMemoryStore())
+    result = await ask(graph, supervisor_turn("Which categories earn most, and why?"), model)
+    assert result["answer"] == "Sports leads; categories are close together."
+    assert any(t["tool"] == "reflect:checks" for t in result["trace"])
+
+
+# --- plan-and-execute ---------------------------------------------------------------------
+
+
+def test_clean_plan():
+    assert clean_plan(["a", " A ", "", "b", "c", "d", "e"], "q") == ["a", "b", "c", "d"]
+    assert clean_plan([], "the question") == ["the question"]
+
+
+class PerQuestion(ScriptedChatModel):
+    """Replies from a script chosen by the conversation's first question.
+
+    Parallel steps call the model concurrently, in no fixed order; one script per step keeps
+    the test deterministic. A key contained in the question also matches (synthesis).
+    """
+
+    scripts: dict
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        first = next(m.text for m in messages if m.type == "human")
+        key = first if first in self.scripts else next(k for k in self.scripts if k in first)
+        return ChatResult(generations=[ChatGeneration(message=self.scripts[key].pop(0))])
+
+
+async def test_planner_runs_steps_in_parallel_and_combines():
+    g, pg = "How many films are rated G?", "How many films are rated PG?"
+    model = PerQuestion(
+        messages=iter([]),
+        scripts={
+            "G vs PG?": [
+                AIMessage(json.dumps({"steps": [g, pg]})),  # plan
+                AIMessage("178 G films and 194 PG films."),  # synthesize
+            ],
+            g: [tool_call("run_sql", {"sql": COUNT_G}, "a"), AIMessage("178.")],
+            pg: [
+                tool_call("run_sql", {"sql": COUNT_G.replace("'G'", "'PG'")}, "b"),
+                AIMessage("194."),
+            ],
+        },
+    )
+    result = await ask(build_planner(InMemorySaver()), planner_turn("G vs PG?"), model)
+    assert result["answer"] == "178 G films and 194 PG films."
+    view = plan_view(result)
+    assert [p["status"] for p in view] == ["completed", "completed"]
+    assert all(p["sql"] for p in view)
+    assert [t["tool"] for t in result["trace"]] == ["run_sql", "run_sql"]
+
+
+async def test_planner_one_step_needs_no_synthesis_and_resets_per_turn(make_model):
+    graph = build_planner(InMemorySaver())
+    first = make_model(
+        [
+            AIMessage(json.dumps({"steps": ["a", "b"]})),
+            AIMessage("A."),
+            AIMessage("B."),
+            AIMessage("Both."),
+        ]
+    )
+    await ask(graph, planner_turn("a and b"), first)
+    second = make_model([AIMessage("not a plan"), AIMessage("Hello!")])
+    result = await ask(graph, planner_turn("hi"), second)
+    assert result["plan"] == ["hi"] and len(result["steps"]) == 1
+    assert result["answer"] == "Hello!"
+
+
+# --- deep agent ---------------------------------------------------------------------------
+
+
+async def test_deep_agent_plans_delegates_and_offloads_results(make_model):
+    model = make_model(
+        [
+            tool_call(
+                "write_todos", {"todos": [{"content": "Count", "status": "in_progress"}]}, "1"
+            ),
+            tool_call("task", {"description": "How many G films?", "subagent": "sql_analyst"}, "2"),
+            tool_call("run_sql", {"sql": COUNT_G}, "s1"),  # inside the sub-agent
+            AIMessage("There are 178 G films."),
+            tool_call("read_file", {"path": "result_1.json"}, "3"),
+            tool_call("write_todos", {"todos": [{"content": "Count", "status": "completed"}]}, "4"),
+            AIMessage("178 films are rated G."),
+        ]
+    )
+    graph = build_deep_agent(InMemorySaver())
+    result = await ask(graph, deep_turn("How many G films?"), model)
+    assert result["messages"][-1].text == "178 films are rated G."
+    assert result["todos"] == [{"content": "Count", "status": "completed"}]
+    assert json.loads(result["files"]["result_1.json"])["rows"] == [{"n": 178}]
+    assert result["rows"] == [{"n": 178}] and "rating = 'G'" in result["sql"]
+    tools = [t["tool"] for t in result["trace"]]
+    assert tools == ["write_todos", "task:sql_analyst", "run_sql", "read_file", "write_todos"]
+    # The sub-agent's tool chatter stays in its own context.
+    assert not any(m.type == "tool" and m.name == "run_sql" for m in result["messages"])
+
+
+async def test_deep_agent_files_survive_the_turn_but_per_turn_fields_reset(make_model):
+    graph = build_deep_agent(InMemorySaver())
+    first = make_model(
+        [
+            tool_call("task", {"description": "How many G films?", "subagent": "sql_analyst"}, "1"),
+            tool_call("run_sql", {"sql": COUNT_G}, "s1"),
+            AIMessage("178."),
+            AIMessage("178 G films."),
+        ]
+    )
+    await ask(graph, deep_turn("How many G films?"), first)
+    second = make_model([tool_call("read_file", {"path": "missing.json"}, "1"), AIMessage("Done.")])
+    result = await ask(graph, deep_turn("And now?"), second)
+    assert "result_1.json" in result["files"]
+    assert result["rows"] is None and result["trace"][0]["ok"] is False  # missing file
+
+
+# --- caching ------------------------------------------------------------------------------
+
+
+def test_literals_catch_what_embeddings_miss():
+    assert same_literals("How many films are rated PG-13?", "How many PG-13 films are there?")
+    assert not same_literals("Total revenue in 2024", "Total revenue in 2025")
+    assert not same_literals("Top 5 actors by films", "Top 10 actors by films")
+    assert not same_literals("Customers in Germany", "Customers in France")
+    assert literals("Which film is called 'ACE GOLDFINGER'?") >= {"ace goldfinger"}
+
+
+def test_cache_hit_needs_score_and_literals(monkeypatch):
+    example = {"question": "Total revenue in 2024", "sql": "SELECT 1", "score": 0.97}
+    assert cache_hit("What was the total revenue in 2024?", [example]) == example
+    assert cache_hit("Total revenue in 2025", [example]) is None  # different year
+    assert cache_hit("Total revenue in 2024", [example | {"score": 0.7}]) is None
+    monkeypatch.setattr(get_settings(), "sql_cache_min_score", 2.0)  # off
+    assert cache_hit("Total revenue in 2024", [example]) is None
+
+
+class SameVector(Embeddings):
+    """Embeddings where every text gets the same vector: every search scores 1.0."""
+
+    def embed_documents(self, texts):
+        return [[1.0, 0.0] for _ in texts]
+
+    def embed_query(self, text):
+        return [1.0, 0.0]
+
+
+async def test_sql_cache_hit_skips_the_tool_loop(make_model):
+    store = InMemoryStore(index={"dims": 2, "embed": SameVector(), "fields": ["question"]})
+    await store.aput(EXAMPLES_NS, "g", {"question": "How many G films are there?", "sql": COUNT_G})
+    model = make_model([AIMessage("There are 178 G films.")])  # one model call in total
+    graph = build_graph(InMemorySaver(), store)
+    result = await ask(graph, new_turn("How many G films are there?"), model)
+    assert result["messages"][-1].text == "There are 178 G films."
+    assert result["rows"] == [{"n": 178}]
+    steps = sql_graph.tool_trace(result["messages"])
+    assert [s["tool"] for s in steps] == ["sql_cache", "run_sql"]
+
+
+async def test_sql_cache_ignores_a_different_literal(make_model):
+    store = InMemoryStore(index={"dims": 2, "embed": SameVector(), "fields": ["question"]})
+    await store.aput(EXAMPLES_NS, "g", {"question": "How many G films are there?", "sql": COUNT_G})
+    model = make_model(
+        [
+            tool_call("run_sql", {"sql": COUNT_G.replace("'G'", "'PG'")}, "c1"),
+            AIMessage("Counted."),
+        ]
+    )
+    result = await ask(build_graph(InMemorySaver(), store), new_turn("How many PG films?"), model)
+    assert "sql_cache" not in [s["tool"] for s in sql_graph.tool_trace(result["messages"])]
+
+
+def test_sqlite_llm_cache_replays_a_model_call(tmp_path):
+    cache = SQLiteLLMCache(tmp_path / "llm.sqlite")
+    set_llm_cache(cache)
+    try:
+        model = scripted(AIMessage("first"), AIMessage("second"))
+        assert model.invoke([HumanMessage("hi")]).text == "first"
+        assert model.invoke([HumanMessage("hi")]).text == "first"  # from the cache
+        assert model.invoke([HumanMessage("other")]).text == "second"
+        assert (cache.hits, cache.misses) == (1, 2)
+    finally:
+        set_llm_cache(None)
+
+
+def test_contains_match_ignores_thousands_separators():
+    gold = [{"rentals": 9092}]
+    assert contains_match("There were 9,092 rentals.", None, gold)
+
+
+# --- API ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", ["planner", "deep"])
+def test_chat_api_serves_the_new_designs(mode, make_model, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+
+    script = {
+        "planner": [AIMessage(json.dumps({"steps": ["How many G films?"]})), AIMessage("Hi.")],
+        "deep": [
+            tool_call(
+                "write_todos", {"todos": [{"content": "Say hi", "status": "completed"}]}, "1"
+            ),
+            AIMessage("Hi."),
+        ],
+    }[mode]
+    model = make_model(script)
+    monkeypatch.setattr(main, "get_chat_model", lambda _id: model)
+    if hasattr(main.app.state, "graph"):
+        del main.app.state.graph
+    # No lifespan: the app falls back to in-memory state and builds every design.
+    body = TestClient(main.app).post("/chat", json={"query": "How many G films?", "mode": mode})
+    body = body.json()
+    assert body["query"] == "Hi." and body["mode"] == mode
+    assert body["plan"][0]["status"] == "completed"
+
+
+def test_number_check_knows_totals_and_the_real_row_count():
+    rows = [{"language": "English", "films": 1000}, {"language": "German", "films": 0}]
+    assert unsupported_numbers("1,000 films in all.", rows) == []
+    many = [{"store": i, "n": 0} for i in range(500)]
+    assert (
+        check("Customers per store?", "SELECT ...", many, "The query returned 500 stores.") is None
+    )

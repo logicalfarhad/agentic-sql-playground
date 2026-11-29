@@ -4,6 +4,9 @@
     uv run python -m scripts.evals bird --limit 50                # BIRD Mini-Dev sample
     uv run python -m scripts.evals bird --limit 50 --schema-retrieval off   # A/B a feature
     uv run python -m scripts.evals pagila --judge "gemma4 26b (local)"     # + LLM-as-judge
+    uv run python -m scripts.evals pagila --design planner --tags compound  # another design
+    uv run python -m scripts.evals pagila --reflection critic --escalate "gemma4 26b (local)"
+    uv run python -m scripts.evals pagila --cache                 # replay unchanged model calls
     uv run python -m scripts.evals pagila --baseline evals/baselines/pagila-qwen3-5-9b-local.jsonl \
         --fail-under 80                                             # regression gate (CI)
 
@@ -21,6 +24,7 @@ import shutil
 import sys
 import time
 import uuid
+from dataclasses import replace
 from pathlib import Path
 
 BACKEND = Path(__file__).resolve().parents[1]
@@ -40,6 +44,19 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--ids", nargs="+", help="only these case ids")
     p.add_argument("--tags", nargs="+", help="only cases with any of these tags")
     p.add_argument("--schema-retrieval", choices=["off", "lexical", "semantic", "hybrid"])
+    p.add_argument(
+        "--design",
+        choices=["sql", "planner", "deep"],
+        help="run the SQL-agent cases through this design instead (routing cases unchanged)",
+    )
+    p.add_argument("--reflection", choices=["off", "checks", "critic"])
+    p.add_argument("--escalate", metavar="MODEL", help="escalation model label (cascade)")
+    p.add_argument(
+        "--cache",
+        action="store_true",
+        help="exact-match LLM cache (.cache/llm.sqlite): reruns replay unchanged model calls. "
+        "Off by default - a cached run measures nothing about latency or model variance.",
+    )
     p.add_argument("--timeout", type=float, default=300, help="seconds per case")
     p.add_argument("--baseline", type=Path, help="earlier results .jsonl to diff against")
     p.add_argument("--save-baseline", action="store_true")
@@ -57,6 +74,12 @@ def configure(args: argparse.Namespace) -> None:
         )
     if args.schema_retrieval:
         os.environ["SCHEMA_RETRIEVAL"] = args.schema_retrieval
+    if args.reflection:
+        os.environ["REFLECTION"] = args.reflection
+    if args.escalate:
+        os.environ["ESCALATION_MODEL"] = args.escalate
+    if args.cache:
+        os.environ["LLM_CACHE"] = "sqlite"
     # Eval traces go to their own Phoenix project, apart from interactive use.
     os.environ.setdefault("TRACING_PROJECT", f"evals-{args.suite}")
     # Compare full results, not the first 200 rows the app shows.
@@ -73,6 +96,7 @@ def print_summary(summary: dict) -> None:
     keys = [
         "cases", "passed_pct", "ex_pct", "ex_relaxed_pct", "trajectory_pct",
         "judge_faithful_pct", "judge_answers_pct", "errors", "gold_errors", "tool_error_pct",
+        "reflected_pct", "escalated",
         "llm_calls_mean", "tokens_mean", "secs_p50", "secs_p90",
     ]  # fmt: skip
     for k in keys:
@@ -85,6 +109,7 @@ async def main() -> int:
     args = parse_args()
     configure(args)
 
+    from app.agent.cache import configure_llm_cache
     from app.agent.llm import get_chat_model, resolve_model_id
     from app.config import get_settings
     from app.evals.cases import load_bird, load_golden
@@ -92,6 +117,7 @@ async def main() -> int:
     from app.tracing import setup_tracing, shutdown_tracing
 
     tracing = setup_tracing("evals")
+    cache = configure_llm_cache()
 
     settings = get_settings()
     label = args.model or settings.default_model
@@ -107,16 +133,21 @@ async def main() -> int:
         cases = [c for c in cases if c.id in args.ids]
     if args.tags:
         cases = [c for c in cases if set(c.tags) & set(args.tags)]
+    if args.design and args.design != "sql":
+        cases = [replace(c, target=args.design) if c.target == "sql" else c for c in cases]
     if not cases:
         print("No cases selected.")
         return 1
 
-    run_id = f"{args.suite}-{slug(label)}-{time.strftime('%Y%m%d-%H%M%S')}"
+    design = f"-{args.design}" if args.design and args.design != "sql" else ""
+    run_id = f"{args.suite}{design}-{slug(label)}-{time.strftime('%Y%m%d-%H%M%S')}"
     RESULTS.mkdir(parents=True, exist_ok=True)
     out = RESULTS / f"{run_id}.jsonl"
     print(
         f"{run_id}: {len(cases)} cases, model {label}, dataset {settings.dataset}, "
-        f"schema retrieval {settings.schema_retrieval}, tracing {'on' if tracing else 'off'}"
+        f"schema retrieval {settings.schema_retrieval}, reflection {settings.reflection}"
+        f"{' -> ' + settings.escalation_model if settings.escalation_model else ''}, "
+        f"LLM cache {settings.llm_cache}, tracing {'on' if tracing else 'off'}"
         f"\n-> {out}",
         flush=True,
     )
@@ -143,6 +174,10 @@ async def main() -> int:
         "dataset": settings.dataset,
         "schema_retrieval": settings.schema_retrieval,
         "judge": args.judge,
+        "design": args.design or "sql",
+        "reflection": settings.reflection,
+        "escalation_model": settings.escalation_model or None,
+        "llm_cache": None if cache is None else getattr(cache, "hits", "on"),
         "label": args.label,
     }
     shutdown_tracing()

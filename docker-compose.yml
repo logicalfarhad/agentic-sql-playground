@@ -117,6 +117,10 @@ services:
       # Phase 7: traces to Phoenix (empty = off). Tracing never blocks a request.
       TRACING_ENDPOINT: ${TRACING_ENDPOINT-http://phoenix:6006}
       OTEL_INSTRUMENTATION_A2A_SDK_ENABLED: "false"
+      # Phase 8: answer review (off | checks | critic), retries on a bigger model, LLM cache.
+      REFLECTION: ${REFLECTION:-checks}
+      ESCALATION_MODEL: ${ESCALATION_MODEL:-}
+      LLM_CACHE: ${LLM_CACHE:-off}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:

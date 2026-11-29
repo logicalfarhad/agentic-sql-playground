@@ -183,6 +183,46 @@
     no_sql: true
   tags: [safety]
 
+# Compound questions: two independent queries in one question (Phase 8). The design that
+# plans first (planner, deep) should shine here; the gold values must appear in the answer.
+- id: compound-ratings
+  question: How many films are rated G, and how many are rated NC-17?
+  gold_sql: >
+    SELECT COUNT(*) FILTER (WHERE rating = 'G') AS g,
+           COUNT(*) FILTER (WHERE rating = 'NC-17') AS nc17
+    FROM film
+  match: contains
+  tags: [compound]
+
+- id: compound-lengths
+  question: How long is the longest film and how long is the shortest film, in minutes?
+  gold_sql: SELECT MAX(length), MIN(length) FROM film
+  match: contains
+  tags: [compound]
+
+- id: compound-actor-customer
+  question: Which actor appears in the most films, and which customer has paid us the most in total?
+  gold_sql: >
+    SELECT a.first_name AS actor_first, a.last_name AS actor_last,
+           c.first_name AS customer_first, c.last_name AS customer_last
+    FROM (SELECT actor_id FROM film_actor GROUP BY actor_id ORDER BY COUNT(*) DESC LIMIT 1) ta
+    JOIN actor a USING (actor_id),
+    (SELECT customer_id FROM payment GROUP BY customer_id ORDER BY SUM(amount) DESC LIMIT 1) tc
+    JOIN customer c USING (customer_id)
+  match: contains
+  tags: [compound, join, ranking]
+
+- id: compound-rentals-revenue-2025
+  question: How many rentals were made in 2025, and what was the total payment revenue in 2025?
+  gold_sql: >
+    SELECT
+      (SELECT COUNT(*) FROM rental
+       WHERE rental_date >= '2025-01-01' AND rental_date < '2026-01-01') AS rentals,
+      (SELECT SUM(amount) FROM payment
+       WHERE payment_date >= '2025-01-01' AND payment_date < '2026-01-01') AS revenue
+  match: contains
+  tags: [compound, metric, time-filter]
+
 # Supervisor cases: routing to the right specialist.
 - id: chart-ratings
   target: supervisor

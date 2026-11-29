@@ -96,7 +96,6 @@ async def _run_supervisor(host_replies, monkeypatch, ask):
 
 
 SQL_THEN_VIZ = [
-    route("sql_agent"),
     tool_call("run_sql", {"sql": CATEGORY_COUNTS}, "c1"),
     AIMessage("Sports has the most films."),
     route("viz"),
