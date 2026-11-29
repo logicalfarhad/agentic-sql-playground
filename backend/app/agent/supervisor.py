@@ -25,7 +25,9 @@ from langgraph.types import Command
 from pydantic import BaseModel, Field
 
 from app.agent.context import AgentContext
-from app.agent.workers import analyst, profiler, sql_agent, viz
+from app.agent.graph import build_graph
+from app.agent.toolset import Toolset, local_toolset
+from app.agent.workers import analyst, make_profiler, make_sql_agent, viz
 
 WORKERS = ("sql_agent", "analyst", "viz", "profiler")
 NEEDS_ROWS = {"analyst", "viz"}
@@ -122,14 +124,17 @@ async def supervisor(
 
 
 def build_supervisor(
-    checkpointer: BaseCheckpointSaver | None = None, store: BaseStore | None = None
+    checkpointer: BaseCheckpointSaver | None = None,
+    store: BaseStore | None = None,
+    toolset: Toolset | None = None,
 ):
+    toolset = toolset or local_toolset()
     builder = StateGraph(SupervisorState, context_schema=AgentContext)
     builder.add_node("supervisor", supervisor)
-    builder.add_node("sql_agent", sql_agent)
+    builder.add_node("sql_agent", make_sql_agent(build_graph(toolset=toolset)))
     builder.add_node("analyst", analyst)
     builder.add_node("viz", viz)
-    builder.add_node("profiler", profiler)
+    builder.add_node("profiler", make_profiler(toolset.tools["list_tables"]))
     builder.add_edge(START, "supervisor")
     for worker in WORKERS:
         builder.add_edge(worker, "supervisor")  # workers always report back

@@ -26,7 +26,7 @@ from pydantic import BaseModel, Field
 
 from app.agent.context import AgentContext
 from app.agent.graph import HARNESS, LANGUAGES, tool_trace
-from app.agent.graph import graph as sql_graph
+from app.agent.graph import graph as default_sql_graph
 from app.agent.tools import DB_ERRORS, _db_error, _schema, _to_json, list_tables
 from app.db import run_readonly
 
@@ -55,29 +55,37 @@ def _handoff_messages(messages: list, question: str) -> list:
     return [*history[-2 * HISTORY_TURNS :], HumanMessage(question)]
 
 
-async def sql_agent(state: dict, runtime: Runtime[AgentContext]) -> dict:
-    result = await sql_graph.ainvoke(
-        {
-            "messages": _handoff_messages(state["messages"], state["question"]),
-            "question": state["question"],
-            "sql": None,
-            "rows": None,
-            "llm_calls": 0,
-        },
-        context=runtime.context,
-    )
-    answer = result["messages"][-1].text
-    return {
-        # Only the outcome goes back to the supervisor's thread, not the tool chatter.
-        "messages": [
-            AIMessage(answer, name="sql_agent", additional_kwargs={"sql": result.get("sql")})
-        ],
-        "sql": result.get("sql"),
-        "rows": result.get("rows"),
-        "examples": result.get("examples", []),
-        "trace": state.get("trace", []) + tool_trace(result["messages"]),
-        "answer": answer,
-    }
+def make_sql_agent(sql_graph):
+    """The supervisor's SQL worker: runs the Phase 1/2 SQL graph as an isolated sub-agent."""
+
+    async def sql_agent(state: dict, runtime: Runtime[AgentContext]) -> dict:
+        result = await sql_graph.ainvoke(
+            {
+                "messages": _handoff_messages(state["messages"], state["question"]),
+                "question": state["question"],
+                "sql": None,
+                "rows": None,
+                "llm_calls": 0,
+            },
+            context=runtime.context,
+        )
+        answer = result["messages"][-1].text
+        return {
+            # Only the outcome goes back to the supervisor's thread, not the tool chatter.
+            "messages": [
+                AIMessage(answer, name="sql_agent", additional_kwargs={"sql": result.get("sql")})
+            ],
+            "sql": result.get("sql"),
+            "rows": result.get("rows"),
+            "examples": result.get("examples", []),
+            "trace": state.get("trace", []) + tool_trace(result["messages"]),
+            "answer": answer,
+        }
+
+    return sql_agent
+
+
+sql_agent = make_sql_agent(default_sql_graph)
 
 
 # --------------------------------------------------------------------------- analyst
@@ -322,25 +330,37 @@ columns with missing values, suspicious values (odd min/max, low distinct counts
 they could mean. Be concise. Reply in {language}."""
 
 
-async def profiler(state: dict, runtime: Runtime[AgentContext]) -> dict:
-    ctx = runtime.context
-    language = LANGUAGES.get(ctx.locale.split("-")[0], "English")
-    # The prebuilt agent: one line instead of the hand-built graph in graph.py.
-    agent = create_agent(
-        ctx.model,
-        tools=[list_tables, profile_table],
-        system_prompt=PROFILER_PROMPT.format(language=language),
-    )
-    result = await agent.ainvoke({"messages": [HumanMessage(state["question"])]})
-    profiles = [
-        m.artifact for m in result["messages"] if m.type == "tool" and getattr(m, "artifact", None)
-    ]
-    answer = result["messages"][-1].text
-    update = {
-        "messages": [AIMessage(answer, name="profiler")],
-        "answer": answer,
-        "trace": state.get("trace", []) + tool_trace(result["messages"]),
-    }
-    if profiles:
-        update["rows"] = profiles[-1]  # shown as the result table in the UI
-    return update
+def make_profiler(list_tables_tool):
+    """The profiler worker; `list_tables` may come from the MCP server, profile_table not
+    (it pauses the graph for approval, which only the host can do)."""
+
+    async def profiler(state: dict, runtime: Runtime[AgentContext]) -> dict:
+        ctx = runtime.context
+        language = LANGUAGES.get(ctx.locale.split("-")[0], "English")
+        # The prebuilt agent: one line instead of the hand-built graph in graph.py.
+        agent = create_agent(
+            ctx.model,
+            tools=[list_tables_tool, profile_table],
+            system_prompt=PROFILER_PROMPT.format(language=language),
+        )
+        result = await agent.ainvoke({"messages": [HumanMessage(state["question"])]})
+        profiles = [
+            m.artifact
+            for m in result["messages"]
+            # by name: MCP tools (e.g. list_tables) carry artifacts of their own
+            if m.type == "tool" and m.name == "profile_table" and m.artifact
+        ]
+        answer = result["messages"][-1].text
+        update = {
+            "messages": [AIMessage(answer, name="profiler")],
+            "answer": answer,
+            "trace": state.get("trace", []) + tool_trace(result["messages"]),
+        }
+        if profiles:
+            update["rows"] = profiles[-1]  # shown as the result table in the UI
+        return update
+
+    return profiler
+
+
+profiler = make_profiler(list_tables)

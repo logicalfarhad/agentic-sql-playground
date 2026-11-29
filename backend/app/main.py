@@ -1,6 +1,7 @@
 import logging
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from decimal import Decimal
 from typing import Annotated, Literal
 
@@ -27,6 +28,7 @@ from app.agent.memory import (
 )
 from app.agent.supervisor import build_supervisor, new_turn
 from app.agent.swarm import DEFAULT_AGENT, build_swarm, swarm_result, swarm_turn
+from app.agent.toolset import Toolset, load_mcp_toolset, local_toolset
 from app.config import get_settings
 from app.db import close_pools, list_schema, run_readonly
 
@@ -38,9 +40,10 @@ async def lifespan(app: FastAPI):
     # Memory lives in Postgres (agent DB). If it is unreachable the app still starts, with
     # in-process memory that is lost on restart.
     memory = None
+    app.state.toolset = await _load_toolset()
     try:
         memory = await open_memory(get_settings())
-        app.state.graph = build_supervisor(memory.checkpointer, memory.store)
+        app.state.graph = build_supervisor(memory.checkpointer, memory.store, app.state.toolset)
         app.state.memory_backend = "postgres" + (
             " + vector search"
             if memory.semantic_search
@@ -55,10 +58,25 @@ async def lifespan(app: FastAPI):
     close_pools()
 
 
+async def _load_toolset() -> Toolset:
+    s = get_settings()
+    if s.tool_source == "mcp":
+        try:
+            return await load_mcp_toolset(s.mcp_url)
+        except Exception:
+            log.exception("Could not load tools from the MCP server; using local tools")
+            return replace(local_toolset(), source=f"local (MCP server {s.mcp_url} unreachable)")
+    return local_toolset()
+
+
+def _toolset(app: FastAPI) -> Toolset:
+    return getattr(app.state, "toolset", None) or local_toolset()
+
+
 async def _use_in_memory(app: FastAPI) -> None:
     store = InMemoryStore()
     await seed_examples(store)
-    app.state.graph = build_supervisor(InMemorySaver(), store)
+    app.state.graph = build_supervisor(InMemorySaver(), store, _toolset(app))
     app.state.memory_backend = "in-memory"
 
 
@@ -88,6 +106,7 @@ async def health() -> dict:
         "status": "ok",
         "data_db": db,
         "memory": getattr(app.state, "memory_backend", "not started"),
+        "tools": _toolset(app).source,
     }
 
 
@@ -175,7 +194,11 @@ async def _graph_for(mode: Mode, request: Request, model, locale: str):
     if mode == "supervisor":
         return supervisor_graph, lambda thread_id: thread_id
     swarm = build_swarm(
-        model, locale, checkpointer=supervisor_graph.checkpointer, store=supervisor_graph.store
+        model,
+        locale,
+        checkpointer=supervisor_graph.checkpointer,
+        store=supervisor_graph.store,
+        toolset=_toolset(request.app),
     )
     return swarm, lambda thread_id: f"swarm-{thread_id}"
 

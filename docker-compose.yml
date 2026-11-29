@@ -21,6 +21,31 @@ services:
       retries: 20
     networks: [app]
 
+  # Phase 5: the database tools as an MCP server (streamable HTTP at http://localhost:8001/mcp).
+  # Same image as the backend; only this service needs the read-only dataset credentials for
+  # querying. Claude Code, Claude Desktop or the MCP Inspector can connect to it too.
+  mcp:
+    container_name: agent_mcp
+    build:
+      context: ./backend
+    restart: unless-stopped
+    command:
+      ["python", "-m", "app.mcp_server", "--http", "--host", "0.0.0.0", "--port", "8001",
+       "--allowed-host", "mcp:8001"]
+    environment:
+      DATA_DB_URL: postgresql://agent_ro:${AGENT_RO_PASSWORD:-agent_ro}@postgres:5432/pagila
+    ports:
+      - "8001:8001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8001), 2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks: [app]
+
   backend:
     container_name: agent_backend
     build:
@@ -36,12 +61,17 @@ services:
       EMBEDDING_DIMS: ${EMBEDDING_DIMS:-768}
       # Ollama on the host. It must listen on 0.0.0.0 (OLLAMA_HOST=0.0.0.0), not just 127.0.0.1.
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      # "mcp": the agent discovers its database tools from the mcp service; "local": in-process.
+      TOOL_SOURCE: ${TOOL_SOURCE:-mcp}
+      MCP_URL: http://mcp:8001/mcp
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
       - "4000:4000"
     depends_on:
       postgres:
+        condition: service_healthy
+      mcp:
         condition: service_healthy
     networks: [app]
 

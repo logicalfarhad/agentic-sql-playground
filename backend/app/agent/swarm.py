@@ -38,14 +38,7 @@ from pydantic import Field
 
 from app.agent.context import AgentContext
 from app.agent.graph import LANGUAGES, tool_trace, turn_start
-from app.agent.tools import (
-    ask_user,
-    describe_table,
-    find_values,
-    list_tables,
-    lookup_glossary,
-    run_sql,
-)
+from app.agent.toolset import Toolset, local_toolset
 from app.agent.workers import fallback_chart, profile_table, summarize_rows
 
 AGENTS = ("sql_agent", "analyst", "profiler")
@@ -122,20 +115,21 @@ the tables the user asks about; report missing values and suspicious values conc
 questions about the business data itself, transfer to sql_agent.""",
 }
 
-TOOLS = {
-    "sql_agent": [
-        ask_user,
-        list_tables,
-        lookup_glossary,
-        find_values,
-        describe_table,
-        run_sql,
-        TO_ANALYST,
-        TO_PROFILER,
-    ],
-    "analyst": [summarize_result, TO_SQL],
-    "profiler": [list_tables, profile_table, TO_SQL],
-}
+
+def agent_tools(toolset: Toolset) -> dict[str, list]:
+    """Each agent's tools: database tools from the toolset (local or MCP) + handoffs."""
+    return {
+        "sql_agent": [
+            *toolset.pick(
+                "ask_user", "list_tables", "lookup_glossary", "find_values", "describe_table"
+            ),
+            toolset.tools["run_sql"],
+            TO_ANALYST,
+            TO_PROFILER,
+        ],
+        "analyst": [summarize_result, TO_SQL],
+        "profiler": [toolset.tools["list_tables"], profile_table, TO_SQL],
+    }
 
 
 def build_swarm(
@@ -143,14 +137,16 @@ def build_swarm(
     locale: str = "en",
     checkpointer: BaseCheckpointSaver | None = None,
     store: BaseStore | None = None,
+    toolset: Toolset | None = None,
 ):
     """Compiled per request: prebuilt agents bind the chat model when they are created."""
+    tools = agent_tools(toolset or local_toolset())
     language = LANGUAGES.get(locale.split("-")[0], "English")
     builder = StateGraph(SwarmState, context_schema=AgentContext)
     for name in AGENTS:
         agent = create_agent(
             model,
-            tools=TOOLS[name],
+            tools=tools[name],
             system_prompt=f"{PROMPTS[name]}\nReply in {language}.",
             state_schema=SwarmState,
             context_schema=AgentContext,
@@ -159,7 +155,7 @@ def build_swarm(
         # `destinations` only tells LangGraph (and the graph drawing) where handoffs can go.
         targets = tuple(
             t.name.removeprefix("transfer_to_")
-            for t in TOOLS[name]
+            for t in tools[name]
             if t.name.startswith("transfer_to_")
         )
         builder.add_node(name, agent, destinations=targets)

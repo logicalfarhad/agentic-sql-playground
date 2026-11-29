@@ -1,4 +1,5 @@
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -52,6 +53,12 @@ class Settings(BaseSettings):
     # Human-in-the-loop (Phase 4): queries whose EXPLAIN cost exceeds this wait for approval.
     # Typical analyst queries on Pagila cost < 15k; an accidental cross join ~16M.
     sql_approval_cost: float = 100_000
+
+    # --- Tools (Phase 5) ---------------------------------------------------------------
+    # "local": the database tools run in this process. "mcp": they are discovered from the
+    # MCP server (app/mcp_server.py) at startup and every call goes over MCP.
+    tool_source: Literal["local", "mcp"] = "local"
+    mcp_url: str = "http://localhost:8001/mcp"
 
 
 @lru_cache

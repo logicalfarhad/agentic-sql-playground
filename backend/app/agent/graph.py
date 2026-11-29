@@ -29,6 +29,7 @@ from typing import Literal
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
 from langchain_core.messages.utils import count_tokens_approximately, trim_messages
+from langchain_core.tools import BaseTool
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langgraph.prebuilt import ToolNode
@@ -37,7 +38,7 @@ from langgraph.store.base import BaseStore
 
 from app.agent.context import AgentContext
 from app.agent.memory import EXAMPLES_NS, facts_ns, user_examples_ns
-from app.agent.tools import TOOLS
+from app.agent.toolset import Toolset, local_toolset
 from app.config import get_settings
 
 SYSTEM_PROMPT = """You are a careful data analyst for a DVD-rental company. You answer questions \
@@ -174,7 +175,9 @@ def _history(state: AgentState) -> list:
     return [*kept, *current]
 
 
-async def agent(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
+async def agent_step(
+    state: AgentState, runtime: Runtime[AgentContext], tools: list[BaseTool]
+) -> dict:
     """Ask the LLM what to do next: call tools, or answer."""
     ctx = runtime.context
     llm_calls = state.get("llm_calls", 0)
@@ -192,7 +195,7 @@ async def agent(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
             )
         )
 
-    response = await ctx.model.bind_tools(TOOLS).ainvoke(messages)
+    response = await ctx.model.bind_tools(tools).ainvoke(messages)
 
     if over_budget and response.tool_calls:
         # The model ignored the instruction - drop the tool calls so the loop ends.
@@ -239,11 +242,21 @@ def nudge(_: AgentState) -> dict:
     }
 
 
-def build_graph(checkpointer: BaseCheckpointSaver | None = None, store: BaseStore | None = None):
+def build_graph(
+    checkpointer: BaseCheckpointSaver | None = None,
+    store: BaseStore | None = None,
+    toolset: Toolset | None = None,
+):
+    # Phase 5: the tools are local functions or proxies to the MCP server - same graph.
+    tools = (toolset or local_toolset()).sql_agent_tools()
+
+    async def agent(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
+        return await agent_step(state, runtime, tools)
+
     builder = StateGraph(AgentState, context_schema=AgentContext)
     builder.add_node("recall", recall)
     builder.add_node("agent", agent)
-    builder.add_node("tools", ToolNode(TOOLS))
+    builder.add_node("tools", ToolNode(tools))
     builder.add_node("record_results", record_results)
     builder.add_node("nudge", nudge)
 

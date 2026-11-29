@@ -11,8 +11,10 @@ sub-agents, human-in-the-loop, MCP, A2A, evals and agent-harness design.
 
 ```
 React UI ──► nginx (:8080) ──► FastAPI backend (:4000) ──► Postgres 18 + pgvector (:55432)
-                                                            ├─ pagila  (dataset, read-only role agent_ro)
-                                                            └─ agent   (agent state/memory, role agent_app)
+                                  │  agent (host)            ├─ pagila  (dataset, read-only role agent_ro)
+                                  │                          └─ agent   (agent state/memory, role agent_app)
+                                  └─ MCP ──► MCP server (:8001) ──► pagila
+                                             ▲ also usable from Claude Code, Claude Desktop, Inspector
 ```
 
 | Folder | What |
@@ -138,6 +140,62 @@ Things worth knowing:
   `fork_from=<checkpoint_id>` asks a new question from that point. Later turns stay in history on
   the old branch.
 
+## MCP server (Phase 5)
+
+The database tools now also run as an **MCP server** (`backend/app/mcp_server.py`, built with
+the official SDK's `FastMCP`). Our agent is one MCP host among many. Claude Code, Claude Desktop,
+Cursor and the MCP Inspector can use the same tools with the same safety.
+
+| MCP primitive | What the server offers |
+|---|---|
+| Tools | `list_tables`, `describe_table`, `lookup_glossary`, `find_values`, `explain_sql`, `run_sql`. All are marked `readOnlyHint`. |
+| Resources | `pagila://schema` (tables and columns the role may read), `pagila://semantic-layer` (the YAML) |
+| Prompts | `answer_question(question)`: the explore → describe → query workflow as a template |
+
+Transports: **stdio** (the host starts the server as a subprocess) and **streamable HTTP** at
+`http://localhost:8001/mcp`. HTTP runs stateless: each request stands alone, so replicas can sit
+behind a load balancer. The `mcp` service in `docker-compose.yml` runs the HTTP transport.
+
+**How the agent uses it.** With `TOOL_SOURCE=mcp` (the Docker default) the backend calls MCP
+`tools/list` at startup through `langchain-mcp-adapters` and builds the graphs from what it
+finds. Every tool call then becomes an MCP `tools/call`. The graphs don't change, because they are
+built from a `Toolset` (`backend/app/agent/toolset.py`). If the server offers a tool the agent
+doesn't know by name, the SQL agent gets it anyway: adding a tool needs no change to the agent. If
+the server can't be reached at startup, the backend falls back to local tools and says so on
+`/health`. With `TOOL_SOURCE=local` (the default outside Docker and in tests) the same functions
+run in-process.
+
+**Who owns what** is the interview point:
+
+- **The server owns safety.** It connects as `agent_ro`, and it runs every query through the SQL
+  guard itself (single `SELECT`, `LIMIT` cap) instead of trusting the host. It sends numbers as JSON
+  numbers, not `"1.99"`. Errors come back as `isError` results, and the adapter turns them into
+  error `ToolMessage`s, so the model can still correct itself.
+- **The host owns anything that involves the user.** The approval gate (Phase 4) stays in the
+  agent. The model sees the agent's own `run_sql`, which calls the server's `explain_sql`, pauses
+  for approval if the query is expensive, and then calls the server's `run_sql`. `ask_user`,
+  `remember` and `profile_table` also stay local, because they need the graph's interrupts or
+  store. (MCP's *elicitation* lets a server ask the user, but only through whatever UI the host
+  provides.)
+- The exploration tools on the server are **the same Python functions** as the local ones, with
+  the same docstrings, and the docstring is the tool's prompt. There is one implementation with
+  two ways to reach it.
+- Each call opens a short MCP session: one extra handshake per call, but nothing to reconnect after
+  a server restart. In a real gemma4 run, one question made 4 `tools/call` requests (list,
+  describe, explain, run) and gave the same answer as in earlier phases.
+
+Connect Claude Code to it:
+
+```bash
+claude mcp add --transport http pagila http://localhost:8001/mcp
+```
+
+Or over stdio, without Docker (Postgres must be running):
+
+```bash
+claude mcp add pagila -- uv --directory /path/to/backend run python -m app.mcp_server
+```
+
 **Ollama + Docker:** the backend container reaches Ollama at `host.docker.internal:11434`, so
 Ollama must listen on all interfaces (`OLLAMA_HOST=0.0.0.0`, e.g. via
 `systemctl edit ollama`). Running the backend with `uv` (below) works with the default setup.
@@ -151,6 +209,7 @@ docker compose up -d --build
 
 - App: http://localhost:8080
 - API: http://localhost:4000/docs (`/health`, `/schema`, `/chat`)
+- MCP server: http://localhost:8001/mcp (try `npx @modelcontextprotocol/inspector`)
 - Postgres: `localhost:55432` (user `postgres`/`postgres`, or `agent_ro`/`agent_ro` for the dataset)
 
 Reset the database (re-runs the init scripts): `docker compose down -v && docker compose up -d --build`.
@@ -163,6 +222,9 @@ cd backend && cp .env.example .env
 uv sync
 uv run uvicorn app.main:app --reload --port 4000
 uv run pytest
+# optional, Phase 5: serve the tools over MCP and let the agent use them
+uv run python -m app.mcp_server --http --port 8001
+TOOL_SOURCE=mcp uv run uvicorn app.main:app --port 4000
 ```
 
 ### Frontend dev server
@@ -180,7 +242,7 @@ cd client && npm ci && npm start    # http://localhost:3000, talks to localhost:
 | 2 ✅ | Checkpointer + long-term store, pgvector few-shot / value linking | Short- vs long-term memory, agentic RAG |
 | 3 ✅ | Supervisor + SQL / Analyst / Viz / Profiler sub-agents (Geo deferred) | Multi-agent patterns, handoffs, subgraphs |
 | 4 ✅ | Clarifying questions, query approval, editable SQL | Human-in-the-loop, `interrupt()`, time travel |
-| 5 | DB tools as an MCP server | MCP |
+| 5 ✅ | DB tools as an MCP server; the agent discovers them over MCP | MCP tools/resources/prompts, transports, host vs server responsibilities |
 | 6 | Viz agent as a remote A2A service | Agent-to-agent protocol |
 | 7 | BIRD Mini-Dev evals, tracing | Evals, observability |
 | 8 | Planning, reflection, deep-agent variant, caching, routing | Agent harness design |

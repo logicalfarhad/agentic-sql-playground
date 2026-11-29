@@ -14,13 +14,15 @@ Design notes (the interview-relevant bits):
   LLM never has to read (or pay tokens for) 200 rows.
 """
 
+import asyncio
 import json
 import uuid
+from collections.abc import Awaitable, Callable
 from functools import lru_cache
 from typing import Annotated
 
 from langchain.tools import ToolRuntime
-from langchain_core.tools import tool
+from langchain_core.tools import BaseTool, tool
 from langgraph.types import interrupt
 from psycopg import errors as pg_errors
 from psycopg_pool import PoolTimeout
@@ -156,67 +158,119 @@ def estimate_cost(sql: str) -> tuple[float, float]:
     return plan["Total Cost"], plan["Plan Rows"]
 
 
-@tool(response_format="content_and_artifact")
-def run_sql(
-    sql: Annotated[str, Field(description="One PostgreSQL SELECT statement.")],
-    runtime: ToolRuntime[AgentContext],
-) -> tuple[str, dict | None]:
-    """Execute one read-only PostgreSQL SELECT query and return the result.
+class QueryError(Exception):
+    """A query was refused or failed; the message is written for the model to act on."""
 
-    A LIMIT is added automatically if missing. Expensive queries are shown to the user
-    for approval first. If you get an error, read it carefully, fix the query and try again.
-    """
-    settings = get_settings()
+
+def explain_query(sql: str) -> dict:
+    """Validate a SELECT and estimate its cost. Returns the SQL that would actually run."""
     try:
-        safe_sql = validate_sql(sql, max_rows=settings.max_result_rows)
-        cost, _ = estimate_cost(safe_sql)
+        safe_sql = validate_sql(sql, max_rows=get_settings().max_result_rows)
+        cost, rows = estimate_cost(safe_sql)
     except UnsafeSQLError as e:
-        return f"ERROR (query rejected before execution): {e}", None
+        raise QueryError(f"ERROR (query rejected before execution): {e}") from e
     except DB_ERRORS as e:
-        return _db_error(e), None
+        raise QueryError(_db_error(e)) from e
+    return {"sql": safe_sql, "estimated_cost": cost, "estimated_rows": rows}
 
-    # Human-in-the-loop, gated by risk: only expensive queries (or every query, if the user
-    # asked to review SQL) pause the graph. Approval on everything leads to rubber-stamping.
-    # NOTE: on resume this tool runs again from the top - everything above is read-only
-    # and repeatable, which is what makes that safe.
-    review = getattr(runtime.context, "review_sql", False)
-    user_edited = False
-    if review or cost > settings.sql_approval_cost:
-        decision = interrupt(
-            {
-                "type": "sql_approval",
-                "sql": safe_sql,
-                "estimated_cost": round(cost),
-                "reason": "You asked to review SQL before it runs."
-                if review and cost <= settings.sql_approval_cost
-                else f"This query looks expensive (planner cost {cost:,.0f}).",
-            }
-        )
-        action = (decision or {}).get("action", "reject")
-        if action == "reject":
-            note = (decision or {}).get("comment") or "no reason given"
-            message = (
-                f"The user rejected this query ({note}). Do not run it again unchanged; "
-                "ask what they want instead, or answer without it."
-            )
-            return message, None
-        if action == "edit":
-            try:
-                safe_sql = validate_sql(decision.get("sql", ""), max_rows=settings.max_result_rows)
-            except UnsafeSQLError as e:
-                return f"ERROR (the user's edited query was rejected): {e}", None
-            user_edited = True
 
+def execute_query(sql: str) -> dict:
+    """Validate and run a SELECT. Validates again: never trust that the caller did."""
+    max_rows = get_settings().max_result_rows
     try:
-        rows = run_readonly(safe_sql, max_rows=settings.max_result_rows)
+        safe_sql = validate_sql(sql, max_rows=max_rows)
+        rows = run_readonly(safe_sql, max_rows=max_rows)
+    except UnsafeSQLError as e:
+        raise QueryError(f"ERROR (query rejected before execution): {e}") from e
     except DB_ERRORS as e:
-        return _db_error(e), None
+        raise QueryError(_db_error(e)) from e
+    return {"sql": safe_sql, "rows": rows}
 
-    preview = rows[:PREVIEW_ROWS]
-    more = f" (showing first {PREVIEW_ROWS})" if len(rows) > PREVIEW_ROWS else ""
-    edited = " (the user edited the query; this is the edited result)" if user_edited else ""
-    content = f"{len(rows)} row(s){more}{edited}:\n{_to_json(preview)}"
-    return content, {"sql": safe_sql, "rows": rows}
+
+# How run_sql reaches the database: in-process (below) or through the MCP server
+# (toolset.py). Both take SQL and return the dicts above, or raise QueryError.
+Explain = Callable[[str], Awaitable[dict]]
+Execute = Callable[[str], Awaitable[dict]]
+
+
+async def _local_explain(sql: str) -> dict:
+    return await asyncio.to_thread(explain_query, sql)
+
+
+async def _local_execute(sql: str) -> dict:
+    return await asyncio.to_thread(execute_query, sql)
+
+
+def make_run_sql(explain: Explain, execute: Execute) -> BaseTool:
+    """The agent's run_sql: a human-approval gate in front of explain + execute.
+
+    The gate lives in the *host* (this agent), not in the database tools: only the host
+    talks to the user and can pause the graph. Whoever provides explain/execute - our own
+    code or an MCP server - enforces safety (read-only, SQL guard, row cap) on its side.
+    """
+
+    @tool(response_format="content_and_artifact")
+    async def run_sql(
+        sql: Annotated[str, Field(description="One PostgreSQL SELECT statement.")],
+        runtime: ToolRuntime[AgentContext],
+    ) -> tuple[str, dict | None]:
+        """Execute one read-only PostgreSQL SELECT query and return the result.
+
+        A LIMIT is added automatically if missing. Expensive queries are shown to the user
+        for approval first. If you get an error, read it carefully, fix the query and try
+        again.
+        """
+        threshold = get_settings().sql_approval_cost
+        try:
+            plan = await explain(sql)
+        except QueryError as e:
+            return str(e), None
+        to_run, cost = plan["sql"], plan["estimated_cost"]
+
+        # Human-in-the-loop, gated by risk: only expensive queries (or every query, if the
+        # user asked to review SQL) pause the graph. Approval on everything leads to
+        # rubber-stamping. NOTE: on resume this tool runs again from the top - everything
+        # above is read-only and repeatable, which is what makes that safe.
+        review = getattr(runtime.context, "review_sql", False)
+        user_edited = False
+        if review or cost > threshold:
+            decision = interrupt(
+                {
+                    "type": "sql_approval",
+                    "sql": to_run,
+                    "estimated_cost": round(cost),
+                    "reason": "You asked to review SQL before it runs."
+                    if review and cost <= threshold
+                    else f"This query looks expensive (planner cost {cost:,.0f}).",
+                }
+            )
+            action = (decision or {}).get("action", "reject")
+            if action == "reject":
+                note = (decision or {}).get("comment") or "no reason given"
+                message = (
+                    f"The user rejected this query ({note}). Do not run it again unchanged; "
+                    "ask what they want instead, or answer without it."
+                )
+                return message, None
+            if action == "edit":
+                to_run, user_edited = decision.get("sql", ""), True
+
+        try:
+            result = await execute(to_run)
+        except QueryError as e:
+            return (f"The user's edited query failed. {e}" if user_edited else str(e)), None
+
+        rows = result["rows"]
+        preview = rows[:PREVIEW_ROWS]
+        more = f" (showing first {PREVIEW_ROWS})" if len(rows) > PREVIEW_ROWS else ""
+        edited = " (the user edited the query; this is the edited result)" if user_edited else ""
+        content = f"{len(rows)} row(s){more}{edited}:\n{_to_json(preview)}"
+        return content, {"sql": result["sql"], "rows": rows}
+
+    return run_sql
+
+
+run_sql = make_run_sql(_local_explain, _local_execute)
 
 
 @tool
@@ -297,4 +351,8 @@ async def remember(
     return f"Saved: {fact}"
 
 
-TOOLS = [list_tables, describe_table, lookup_glossary, find_values, ask_user, run_sql, remember]
+# The database tools: they only read the database, so they can live in any process - here,
+# or behind the MCP server (app/mcp_server.py). `ask_user`, `remember` and the approval gate
+# in run_sql need the agent's runtime (interrupts, store), so they always stay in the host.
+DB_TOOLS = [list_tables, describe_table, lookup_glossary, find_values]
+TOOLS = [*DB_TOOLS, ask_user, run_sql, remember]
