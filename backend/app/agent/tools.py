@@ -18,6 +18,8 @@ import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
+from datetime import date, datetime, time
+from decimal import Decimal
 from functools import lru_cache
 from typing import Annotated
 
@@ -62,6 +64,20 @@ def _db_error(e: Exception) -> str:
 
 def _to_json(obj) -> str:
     return json.dumps(obj, default=str, ensure_ascii=False)
+
+
+def _json_value(v):
+    # JSON has no Decimal or date: send numbers as numbers (not "1.99"), dates as ISO text.
+    if isinstance(v, Decimal):
+        return float(v)
+    if isinstance(v, date | datetime | time):
+        return v.isoformat()
+    return v
+
+
+def json_rows(rows: list[dict]) -> list[dict]:
+    """Rows as plain JSON values, for sending to another process (MCP, A2A)."""
+    return [{k: _json_value(v) for k, v in r.items()} for r in rows]
 
 
 @tool

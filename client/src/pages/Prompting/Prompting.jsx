@@ -225,7 +225,7 @@ const Prompting = () => {
                     <Accordion.Body style={{ padding: 0 }}>
                       <div className="botMessageMainContainer">
                         <div className="botMessageWrapper">
-                          <Avatar bg="#11a27f" className="openaiSVG">
+                          <Avatar bg="#11a27f" className="botAvatar">
                             <SvgComponent w={41} h={41} />
                           </Avatar>
                           {chat.interrupt ? (

@@ -28,7 +28,7 @@ def test_chat_returns_answer_rows_sql_and_trace(make_model, monkeypatch):
     )
     monkeypatch.setattr(main, "get_chat_model", lambda _id: model)
 
-    r = client.post("/chat", json={"query": "List categories", "model": "Gpt-4o-mini"})
+    r = client.post("/chat", json={"query": "List categories", "model": "Gemma4 (LOCAL)"})
     assert r.status_code == 200
     body = r.json()
     assert body["query"] == "Action is one of 16 categories."
@@ -36,7 +36,7 @@ def test_chat_returns_answer_rows_sql_and_trace(make_model, monkeypatch):
     assert body["queryResult"][0]["x"] == 1.5  # Decimal sent as a number, not "1.5"
     assert body["sql"].startswith("SELECT name")
     assert [(t["tool"], t["ok"]) for t in body["trace"]] == [("run_sql", True)]
-    assert body["model"] == "Gpt-4o-mini"
+    assert body["model"] == "Gemma4 (LOCAL)"
     assert body["route"] == ["sql_agent"]
 
 

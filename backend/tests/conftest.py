@@ -18,9 +18,18 @@ class ScriptedChatModel(GenericFakeChatModel):
     def bind_tools(self, tools, **kwargs):
         return self
 
-    def with_structured_output(self, schema, **kwargs):
+    def with_structured_output(self, schema, *, include_raw=False, **kwargs):
         # The next scripted message's text is the JSON the "LLM" returns.
-        return RunnableLambda(lambda x: schema.model_validate_json(self.invoke(x).text))
+        def parse(x):
+            raw = self.invoke(x)
+            if not include_raw:
+                return schema.model_validate_json(raw.text)
+            try:
+                return {"raw": raw, "parsed": schema.model_validate_json(raw.text)}
+            except ValueError as e:
+                return {"raw": raw, "parsed": None, "parsing_error": e}
+
+        return RunnableLambda(parse)
 
 
 def scripted(*messages: AIMessage) -> ScriptedChatModel:

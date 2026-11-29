@@ -46,6 +46,29 @@ services:
         condition: service_healthy
     networks: [app]
 
+  # Phase 6: the Viz agent as a remote A2A service, with its own model. Other agents find it
+  # through its Agent Card at http://localhost:8002/.well-known/agent-card.json.
+  viz:
+    container_name: agent_viz
+    build:
+      context: ./backend
+    restart: unless-stopped
+    command: ["uvicorn", "app.viz_agent:app", "--host", "0.0.0.0", "--port", "8002"]
+    environment:
+      VIZ_MODEL: ${VIZ_MODEL:-gemma4 (local)}
+      VIZ_PUBLIC_URL: http://viz:8002 # the URL the Agent Card advertises to callers
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "8002:8002"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8002/health', timeout=2)"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks: [app]
+
   backend:
     container_name: agent_backend
     build:
@@ -54,9 +77,7 @@ services:
     environment:
       DATA_DB_URL: postgresql://agent_ro:${AGENT_RO_PASSWORD:-agent_ro}@postgres:5432/pagila
       AGENT_DB_URL: postgresql://agent_app:${AGENT_APP_PASSWORD:-agent_app}@postgres:5432/agent
-      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
-      DEFAULT_MODEL: ${DEFAULT_MODEL:-gpt-4o-mini}
+      DEFAULT_MODEL: ${DEFAULT_MODEL:-qwen3.5 9b (local)}
       EMBEDDING_MODEL: ${EMBEDDING_MODEL:-ollama:embeddinggemma}
       EMBEDDING_DIMS: ${EMBEDDING_DIMS:-768}
       # Ollama on the host. It must listen on 0.0.0.0 (OLLAMA_HOST=0.0.0.0), not just 127.0.0.1.
@@ -64,6 +85,8 @@ services:
       # "mcp": the agent discovers its database tools from the mcp service; "local": in-process.
       TOOL_SOURCE: ${TOOL_SOURCE:-mcp}
       MCP_URL: http://mcp:8001/mcp
+      # Phase 6: charts come from the remote Viz agent over A2A (empty = in-process).
+      VIZ_AGENT_URL: ${VIZ_AGENT_URL-http://viz:8002}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -72,6 +95,8 @@ services:
       postgres:
         condition: service_healthy
       mcp:
+        condition: service_healthy
+      viz:
         condition: service_healthy
     networks: [app]
 

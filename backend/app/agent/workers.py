@@ -13,6 +13,7 @@ Each worker is a different *kind* of building block, on purpose:
              gets a human-approval gate.
 """
 
+import logging
 from datetime import date, datetime
 from decimal import Decimal
 from typing import Annotated, Literal
@@ -28,7 +29,10 @@ from app.agent.context import AgentContext
 from app.agent.graph import HARNESS, LANGUAGES, tool_trace
 from app.agent.graph import graph as default_sql_graph
 from app.agent.tools import DB_ERRORS, _db_error, _schema, _to_json, list_tables
+from app.config import get_settings
 from app.db import run_readonly
+
+log = logging.getLogger(__name__)
 
 HISTORY_TURNS = 4  # earlier question/answer pairs handed to the SQL agent for follow-ups
 
@@ -224,14 +228,17 @@ Question: {question}
 First rows (a sample - you do not see all data): {sample}"""
 
 
-async def viz(state: dict, runtime: Runtime[AgentContext]) -> dict:
-    rows = state.get("rows") or []
+async def choose_chart(model, question: str, rows: list[dict]) -> ChartSpec | None:
+    """LLM picks a chart; code checks it. Shared by the in-process viz worker and the remote
+    Viz agent (app/viz_agent.py)."""
     spec = None
     try:
-        llm = runtime.context.model.with_structured_output(ChartSpec)
+        if model is None:  # no LLM available: rules only
+            raise LookupError("no model")
+        llm = model.with_structured_output(ChartSpec)
         spec = await llm.ainvoke(
             VIZ_PROMPT.format(
-                question=state["question"],
+                question=question,
                 row_count=len(rows),
                 columns=list(rows[0]) if rows else [],
                 sample=_to_json(rows[:3]),
@@ -240,11 +247,39 @@ async def viz(state: dict, runtime: Runtime[AgentContext]) -> dict:
     except Exception:  # noqa: BLE001 - small models often fail structured output
         spec = None
     # Guardrail: never trust a spec blindly - the columns must exist and y must be numeric.
-    chart = validate_chart(spec, rows) or fallback_chart(rows, state["question"])
+    return validate_chart(spec, rows) or fallback_chart(rows, question)
+
+
+async def viz(state: dict, runtime: Runtime[AgentContext]) -> dict:
+    rows = state.get("rows") or []
+    trace = state.get("trace", [])
+    url = get_settings().viz_agent_url
+    chart, where = None, "local"
+    if url:
+        # Phase 6: delegate to the remote Viz agent over A2A. It is a separate service with
+        # its own model; we only know its Agent Card. If it fails, decide locally instead.
+        from app.agent.a2a_client import ask_viz_agent
+
+        try:
+            remote = await ask_viz_agent(url, state["question"], rows)
+            # Its answer is untrusted input too: same validation as our own LLM's spec.
+            chart = (
+                validate_chart(ChartSpec(**remote), rows) or fallback_chart(rows, state["question"])
+                if remote
+                else None  # the agent decided no chart helps
+            )
+            where = "remote"
+            trace = [*trace, {"tool": "a2a:viz-agent", "args": {"url": url}, "ok": True}]
+        except Exception as e:  # noqa: BLE001 - network, timeout, failed task, bad payload
+            log.warning("Remote viz agent failed (%s); choosing the chart locally", e)
+            trace = [*trace, {"tool": "a2a:viz-agent", "args": {"url": url}, "ok": False}]
+    if where == "local":
+        chart = await choose_chart(runtime.context.model, state["question"], rows)
     note = f"Chart: {chart.chart_type} of {chart.y} by {chart.x}" if chart else "No useful chart."
     return {
-        "messages": [AIMessage(note, name="viz")],
+        "messages": [AIMessage(f"{note} ({where})", name="viz")],
         "chart": chart.model_dump() if chart else None,
+        "trace": trace,
     }
 
 

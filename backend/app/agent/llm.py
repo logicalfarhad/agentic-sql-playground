@@ -1,8 +1,8 @@
 """Provider-agnostic chat model factory.
 
-`init_chat_model("provider:model")` returns a LangChain chat model for OpenAI, Anthropic,
-Ollama, ... behind one interface, so the agent code never imports a vendor SDK. Swapping
-models is a config change - handy for comparing models in evals (Phase 7).
+`init_chat_model("provider:model")` returns a LangChain chat model behind one interface, so
+the agent code never imports a vendor SDK. This project runs local open-weight models through
+Ollama only; swapping models is a config change - handy for comparing models in evals.
 """
 
 from functools import lru_cache
@@ -37,6 +37,5 @@ def get_chat_model(model_id: str) -> BaseChatModel:
     if provider == "ollama":
         kwargs["base_url"] = s.ollama_base_url
         kwargs["num_ctx"] = s.ollama_num_ctx
-    elif provider == "openai" and s.openai_base_url:
-        kwargs["base_url"] = s.openai_base_url
+        kwargs["reasoning"] = s.ollama_reasoning
     return init_chat_model(model_id, **kwargs)

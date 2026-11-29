@@ -17,22 +17,23 @@ class Settings(BaseSettings):
     cors_origins: list[str] = ["http://localhost:3000"]
 
     # --- LLM -------------------------------------------------------------------------
-    # UI label -> LangChain `init_chat_model` id ("<provider>:<model>"). Override with a
-    # JSON env var, e.g. LLM_MODELS='{"my-model": "openai:gpt-4.1-mini"}'.
-    # Provider keys come from the usual env vars (OPENAI_API_KEY, ANTHROPIC_API_KEY, ...).
+    # Local, open-weight models only, served by Ollama. UI label -> LangChain
+    # `init_chat_model` id ("ollama:<tag>"). Add a model with `ollama pull <tag>` and a JSON
+    # env var, e.g. LLM_MODELS='{"qwen3.5 9b (local)": "ollama:qwen3.5:9b"}'.
     llm_models: dict[str, str] = {
-        "gpt-4o-mini": "openai:gpt-4o-mini",
-        "claude-sonnet-5-5": "anthropic:claude-sonnet-5-5",
-        "claude-haiku-5-5": "anthropic:claude-haiku-5-5",
         "gemma4 (local)": "ollama:gemma4:latest",
+        "gemma4 26b (local)": "ollama:gemma4:26b",
+        "qwen3.5 9b (local)": "ollama:qwen3.5:9b",
     }
-    default_model: str = "gpt-4o-mini"
+    default_model: str = "qwen3.5 9b (local)"
     ollama_base_url: str = "http://localhost:11434"
     # Ollama's default context window is small and silently truncates the prompt (losing the
     # system prompt / tool results). Schema descriptions need room.
     ollama_num_ctx: int = 16384
-    # OpenAI-compatible gateway (e.g. a self-hosted vLLM); applies to "openai:" models.
-    openai_base_url: str | None = None
+    # Thinking ("reasoning") mode of models that have one, e.g. qwen3.5. Off by default: it
+    # added ~28 s to every call on a 12 GB laptop GPU, and the agent makes 5-10 calls per
+    # question. None = the model's own default.
+    ollama_reasoning: bool | None = False
     llm_temperature: float = 0.0
 
     # --- Memory (Phase 2) --------------------------------------------------------------
@@ -59,6 +60,15 @@ class Settings(BaseSettings):
     # MCP server (app/mcp_server.py) at startup and every call goes over MCP.
     tool_source: Literal["local", "mcp"] = "local"
     mcp_url: str = "http://localhost:8001/mcp"
+
+    # --- Remote agents (Phase 6) -------------------------------------------------------
+    # Base URL of the Viz agent's A2A service (app/viz_agent.py). Empty = choose charts
+    # in-process. The client reads <url>/.well-known/agent-card.json to find the endpoint.
+    viz_agent_url: str = ""
+    a2a_timeout_s: float = 60.0
+    # Settings of the Viz agent service itself: the model it uses and the URL it advertises.
+    viz_model: str = "gemma4 (local)"
+    viz_public_url: str = "http://localhost:8002"
 
 
 @lru_cache

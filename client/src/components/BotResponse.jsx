@@ -124,27 +124,7 @@ const BotResponse = ({ response, queryResponse, question, chatLogRef, llmModel, 
           description: descriptionElement ? descriptionElement.textContent : '',
         };
 
-        /*Commenting this out for now because route is not there and it still using openAI
-        Implement route in llama2 and then use it*/
-        
-        // let field = descriptionElement ? descriptionElement.textContent : '';
-        // if(field !== ''){
-        //   let prompt = `Based on this sql query response and data ${JSON.stringify(queryResponse)}, Generate one line description for field ${field}`
-        //   // console.log(prompt);
-        //   try {
-        //     const response = await fetch(`http://localhost:4000/openai?prompt=${prompt}`, {
-        //       method: "GET",
-        //       headers: { "Content-Type": "application/json" },
-        //     });
-        //     const data = await response.json();
-        //     // console.log(data.result);
-        //     chartData['description'] = data.result;
-        //   } catch (err) {
-        //     console.log(err);
-        //   }
-        // }
 
-        
         const canvas = await html2canvas(canvasElement);
         const imageDataUrl = canvas.toDataURL('image/png');
         chartData.dataUrl = imageDataUrl;

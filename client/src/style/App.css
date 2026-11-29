@@ -350,7 +350,7 @@ nav svg {
   line-height: 24px;
 }
 
-.openaiSVG {
+.botAvatar {
   transform: scale(0.5);
 }
 
@@ -586,7 +586,7 @@ nav svg {
     transform: scale(0.5);
   }
 
-  .openaiSVG {
+  .botAvatar {
     transform: scale(0.4);
   }
 

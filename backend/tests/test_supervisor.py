@@ -103,6 +103,22 @@ async def test_invalid_routing_output_falls_back_to_rules(make_model):
     assert result["answer"] == "Hello!"
 
 
+async def test_bare_worker_name_instead_of_json_is_accepted(make_model):
+    model = make_model(
+        [
+            AIMessage("sql_agent"),  # gemma4 sometimes answers like this instead of JSON
+            tool_call("run_sql", {"sql": CATEGORY_REVENUE}, "c1"),
+            AIMessage("Travel earns the most."),
+            AIMessage("`viz`"),
+            AIMessage("not a chart spec"),  # viz falls back to its rule-based chart
+            AIMessage("FINISH"),
+        ]
+    )
+    _, result = await run(model)
+    assert result["route"] == ["sql_agent", "viz"]
+    assert result["chart"]["chart_type"] == "bar"
+
+
 async def test_follow_up_hands_previous_sql_to_the_sql_agent(make_model):
     graph = build_supervisor(InMemorySaver(), InMemoryStore())
     first = make_model(

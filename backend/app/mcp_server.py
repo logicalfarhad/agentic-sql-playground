@@ -22,8 +22,6 @@ import argparse
 import asyncio
 import functools
 import json
-from datetime import date, datetime, time
-from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -38,6 +36,7 @@ from app.agent.tools import (
     QueryError,
     execute_query,
     explain_query,
+    json_rows,
 )
 from app.db import list_schema
 
@@ -71,15 +70,6 @@ def _in_thread(fn):
 # (= the tool's prompt), same argument schema. One implementation, two ways to reach it.
 for t in DB_TOOLS:
     mcp.add_tool(_in_thread(t.func), name=t.name, description=t.description, annotations=READ_ONLY)
-
-
-def _json_value(v: Any) -> Any:
-    # JSON has no Decimal or date: send numbers as numbers (not "1.99"), dates as ISO text.
-    if isinstance(v, Decimal):
-        return float(v)
-    if isinstance(v, date | datetime | time):
-        return v.isoformat()
-    return v
 
 
 class QueryPlan(BaseModel):
@@ -117,7 +107,7 @@ async def run_sql(sql: str) -> QueryResult:
         result = await asyncio.to_thread(execute_query, sql)
     except QueryError as e:
         raise ToolError(str(e)) from e
-    rows = [{k: _json_value(v) for k, v in r.items()} for r in result["rows"]]
+    rows = json_rows(result["rows"])
     return QueryResult(sql=result["sql"], row_count=len(rows), rows=rows)
 
 

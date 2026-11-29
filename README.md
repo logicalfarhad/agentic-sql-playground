@@ -13,8 +13,9 @@ sub-agents, human-in-the-loop, MCP, A2A, evals and agent-harness design.
 React UI ──► nginx (:8080) ──► FastAPI backend (:4000) ──► Postgres 18 + pgvector (:55432)
                                   │  agent (host)            ├─ pagila  (dataset, read-only role agent_ro)
                                   │                          └─ agent   (agent state/memory, role agent_app)
-                                  └─ MCP ──► MCP server (:8001) ──► pagila
-                                             ▲ also usable from Claude Code, Claude Desktop, Inspector
+                                  ├─ MCP ──► MCP server (:8001) ──► pagila
+                                  │          ▲ also usable from Claude Code, Claude Desktop, Inspector
+                                  └─ A2A ──► Viz agent (:8002, its own model)
 ```
 
 | Folder | What |
@@ -41,11 +42,26 @@ START -> agent --(tool calls)-----------> tools -> record_results -> agent -> ..
 | `backend/app/agent/tools.py` | Tool design: progressive schema disclosure, errors returned for self-correction, `content_and_artifact` |
 | `backend/app/agent/sql_guard.py` | Guardrails on the AST (sqlglot): one SELECT only, no writes/locks/`pg_sleep`, auto `LIMIT` |
 | `backend/app/agent/semantic/pagila.yaml` | Semantic layer: column meanings, join paths, metric definitions, synonyms (EN/DE) |
-| `backend/app/agent/llm.py` | Provider-agnostic models via `init_chat_model` (OpenAI, Anthropic, Ollama, OpenAI-compatible gateways) |
+| `backend/app/agent/llm.py` | Models via `init_chat_model`: local open-weight models served by Ollama |
 | `backend/tests/test_agent.py` | Deterministic graph tests with a scripted fake LLM (no API key needed) |
 
 Models are listed in `backend/app/config.py` (`llm_models`) and shown in the UI's model picker.
-Set `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` in `.env`, or use a local Ollama model.
+Everything runs locally in Ollama: no API keys, and no data leaves your machine. Add a model
+with `ollama pull <tag>` and an entry in `llm_models` (or the `LLM_MODELS` env var).
+**Which local model?** Measured with `uv run python -m scripts.bench_models <labels...>`: six
+questions with SQL-checked answers, through the supervisor, on a 12 GB RTX 4000 Ada laptop GPU,
+thinking mode off.
+
+| Model | Size | Correct | Median per question | Notes |
+|---|---|---|---|---|
+| `qwen3.5:9b` (default) | 6.6 GB, fits the GPU | 6/6 | 9.4 s | No tool errors. Answers use Markdown. |
+| `gemma4` (e4b) | 9.6 GB | 5/6 | 6.4 s | Fastest. One empty final answer and one tool error. Used by the Viz agent. |
+| `gemma4:26b` (MoE) | 17 GB, partly on CPU | 6/6 | 14.8 s | Steadiest answers, slower. Use it for harder questions and evals. |
+
+Thinking mode (`OLLAMA_REASONING`, off by default) added about 28 s to every qwen3.5 call; with
+5–10 calls per question that made answers take minutes. Six questions is a smoke test, not an eval:
+Phase 7 measures this properly.
+
 Each answer shows "How I got this": the tool calls and the SQL that produced the numbers.
 
 Watch the loop step by step from the terminal:
@@ -196,6 +212,45 @@ Or over stdio, without Docker (Postgres must be running):
 claude mcp add pagila -- uv --directory /path/to/backend run python -m app.mcp_server
 ```
 
+## Remote Viz agent over A2A (Phase 6)
+
+The Viz agent now also runs as its own service (`backend/app/viz_agent.py`, container `viz`,
+port 8002) and speaks the **Agent2Agent (A2A) protocol** (v1.0, using `a2a-sdk`). The supervisor
+doesn't import its code or know its model or prompt. It only has a URL (`VIZ_AGENT_URL`).
+
+1. **Discovery.** `GET /.well-known/agent-card.json` returns the **Agent Card**: name, version,
+   skills (`choose-chart`, with its input and output described), accepted MIME types, and the
+   endpoint and transport to use (`JSONRPC` at `/a2a`).
+2. **Request.** `SendMessage` with a `Message` whose `DataPart` is `{question, rows}`.
+3. **Response.** A **Task** with a lifecycle: `SUBMITTED → WORKING → COMPLETED` with a `chart`
+   artifact. If the input is unusable (not a list of objects, or more than 500 rows), the task is
+   `REJECTED` instead. The client could also stream these events.
+
+**MCP vs A2A**, the interview one-liner: MCP connects an agent to **tools**, and the agent decides
+how to use them. A2A connects an agent to **another agent**, an opaque peer that makes its own
+decisions, keeps its own state and may run for a long time. Phase 5's server gives the agent
+`run_sql`. This service gives it a colleague who returns a decision.
+
+What the code shows:
+
+- **Both sides validate.** The Viz agent checks its own model's spec (the columns must exist and
+  the y value must be numeric). The supervisor checks the reply again with the same rules,
+  because a remote agent's output is untrusted input. In a real run, a pie chart with 16 slices
+  became a bar chart on the host side.
+- **Graceful degradation, twice.** If the Viz agent is down, times out (`A2A_TIMEOUT_S`) or
+  returns a failed task, the supervisor chooses the chart locally. The trace shows
+  `a2a:viz-agent ok: false` and the step note says `(local)`. If the Viz agent has no usable model
+  (for example a missing API key), it still answers with a rule-based chart instead of failing.
+- **The agent runs its own model** (`VIZ_MODEL`). The caller's model choice doesn't reach it,
+  which is how agents owned by different teams work.
+- **The advertised URL matters.** The card's interface URL (`VIZ_PUBLIC_URL`) must be reachable
+  by callers: `http://viz:8002` inside Docker. A wrong value means discovery succeeds and every
+  call afterwards fails.
+
+Found while testing with gemma4: the supervisor sometimes answers just `viz` instead of the JSON
+`Route`. The router now accepts a bare worker name before falling back to its rules. Before, that
+fallback ended the turn without drawing a chart.
+
 **Ollama + Docker:** the backend container reaches Ollama at `host.docker.internal:11434`, so
 Ollama must listen on all interfaces (`OLLAMA_HOST=0.0.0.0`, e.g. via
 `systemctl edit ollama`). Running the backend with `uv` (below) works with the default setup.
@@ -210,6 +265,7 @@ docker compose up -d --build
 - App: http://localhost:8080
 - API: http://localhost:4000/docs (`/health`, `/schema`, `/chat`)
 - MCP server: http://localhost:8001/mcp (try `npx @modelcontextprotocol/inspector`)
+- Viz agent (A2A): http://localhost:8002/.well-known/agent-card.json
 - Postgres: `localhost:55432` (user `postgres`/`postgres`, or `agent_ro`/`agent_ro` for the dataset)
 
 Reset the database (re-runs the init scripts): `docker compose down -v && docker compose up -d --build`.
@@ -225,6 +281,9 @@ uv run pytest
 # optional, Phase 5: serve the tools over MCP and let the agent use them
 uv run python -m app.mcp_server --http --port 8001
 TOOL_SOURCE=mcp uv run uvicorn app.main:app --port 4000
+# optional, Phase 6: the Viz agent as a separate A2A service
+uv run uvicorn app.viz_agent:app --port 8002
+VIZ_AGENT_URL=http://localhost:8002 uv run uvicorn app.main:app --port 4000
 ```
 
 ### Frontend dev server
@@ -243,7 +302,7 @@ cd client && npm ci && npm start    # http://localhost:3000, talks to localhost:
 | 3 ✅ | Supervisor + SQL / Analyst / Viz / Profiler sub-agents (Geo deferred) | Multi-agent patterns, handoffs, subgraphs |
 | 4 ✅ | Clarifying questions, query approval, editable SQL | Human-in-the-loop, `interrupt()`, time travel |
 | 5 ✅ | DB tools as an MCP server; the agent discovers them over MCP | MCP tools/resources/prompts, transports, host vs server responsibilities |
-| 6 | Viz agent as a remote A2A service | Agent-to-agent protocol |
+| 6 ✅ | Viz agent as a remote A2A service with its own model | A2A: Agent Cards, tasks, artifacts; MCP vs A2A; trust boundaries |
 | 7 | BIRD Mini-Dev evals, tracing | Evals, observability |
 | 8 | Planning, reflection, deep-agent variant, caching, routing | Agent harness design |
 

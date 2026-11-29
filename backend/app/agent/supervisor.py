@@ -93,6 +93,13 @@ def _fallback(state: SupervisorState) -> str:
     return "sql_agent" if not done else "FINISH"
 
 
+def _bare_choice(text: str) -> str | None:
+    word = text.strip().strip("`\"'.").strip()
+    if word.upper() == "FINISH":
+        return "FINISH"
+    return word if word in WORKERS else None
+
+
 def enforce_rules(choice: str, state: SupervisorState) -> str:
     """Guardrails on the LLM's routing decision."""
     done = state.get("route") or []
@@ -109,13 +116,13 @@ async def supervisor(
     state: SupervisorState, runtime: Runtime[AgentContext]
 ) -> Command[Literal["sql_agent", "analyst", "viz", "profiler", "__end__"]]:
     try:
-        router = runtime.context.model.with_structured_output(Route)
-        decision = await router.ainvoke(
-            [SystemMessage(SUPERVISOR_PROMPT), HumanMessage(_status(state))]
-        )
-        choice = decision.next
-    except Exception:  # noqa: BLE001 - weak models sometimes return invalid JSON
-        choice = _fallback(state)
+        router = runtime.context.model.with_structured_output(Route, include_raw=True)
+        out = await router.ainvoke([SystemMessage(SUPERVISOR_PROMPT), HumanMessage(_status(state))])
+        # Small models sometimes answer just "viz" instead of JSON: use the name if it is one.
+        choice = out["parsed"].next if out["parsed"] else _bare_choice(out["raw"].text)
+    except Exception:  # noqa: BLE001 - e.g. the model call itself failed
+        choice = None
+    choice = choice or _fallback(state)
     choice = enforce_rules(choice, state)
     if choice == "FINISH":
         return Command(goto=END)
