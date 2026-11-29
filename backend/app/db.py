@@ -52,7 +52,7 @@ def run_readonly(
 
 
 def list_schema() -> list[dict]:
-    """Tables in the public schema with their columns, types and comments.
+    """Tables in the public schema with their description, columns, types and comments.
 
     Partitions (e.g. Pagila's monthly payment_pYYYY_MM tables) are hidden; only the
     parent table is listed, which is what a query should target anyway.
@@ -60,6 +60,7 @@ def list_schema() -> list[dict]:
     rows = run_readonly(
         """
         SELECT cls.relname AS table_name,
+               obj_description(cls.oid, 'pg_class') AS table_description,
                att.attname AS column_name,
                format_type(att.atttypid, att.atttypmod) AS data_type,
                col_description(cls.oid, att.attnum) AS description
@@ -74,9 +75,34 @@ def list_schema() -> list[dict]:
         ORDER BY cls.relname, att.attnum
         """
     )
-    tables: dict[str, list[dict]] = {}
+    tables: dict[str, dict] = {}
     for r in rows:
-        tables.setdefault(r["table_name"], []).append(
+        t = tables.setdefault(
+            r["table_name"],
+            {"table": r["table_name"], "description": r["table_description"], "columns": []},
+        )
+        t["columns"].append(
             {"name": r["column_name"], "type": r["data_type"], "description": r["description"]}
         )
-    return [{"table": name, "columns": cols} for name, cols in tables.items()]
+    return list(tables.values())
+
+
+def list_foreign_keys() -> list[str]:
+    """Foreign keys as join conditions, e.g. "results.driverid = drivers.driverid"."""
+    rows = run_readonly(
+        """
+        SELECT src.relname AS src, sa.attname AS src_col, dst.relname AS dst, da.attname AS dst_col
+        FROM pg_constraint c
+        JOIN pg_class src ON src.oid = c.conrelid
+        JOIN pg_class dst ON dst.oid = c.confrelid
+        JOIN pg_namespace ns ON ns.oid = src.relnamespace
+        CROSS JOIN LATERAL unnest(c.conkey, c.confkey) AS k(src_att, dst_att)
+        JOIN pg_attribute sa ON sa.attrelid = c.conrelid AND sa.attnum = k.src_att
+        JOIN pg_attribute da ON da.attrelid = c.confrelid AND da.attnum = k.dst_att
+        WHERE c.contype = 'f' AND ns.nspname = 'public' AND NOT src.relispartition
+        ORDER BY 1, 2
+        """
+    )
+    return list(
+        dict.fromkeys(f"{r['src']}.{r['src_col']} = {r['dst']}.{r['dst_col']}" for r in rows)
+    )

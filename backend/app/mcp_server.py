@@ -22,7 +22,6 @@ import argparse
 import asyncio
 import functools
 import json
-from pathlib import Path
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
@@ -31,6 +30,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel, Field
 
+from app.agent.semantic import semantic_layer_path
 from app.agent.tools import (
     DB_TOOLS,
     QueryError,
@@ -39,15 +39,17 @@ from app.agent.tools import (
     json_rows,
 )
 from app.db import list_schema
+from app.tracing import instrument_asgi, setup_tracing
 
-SEMANTIC_LAYER = Path(__file__).parent / "agent" / "semantic" / "pagila.yaml"
+SEMANTIC_LAYER = semantic_layer_path()
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
 
 mcp = FastMCP(
     "pagila",
     instructions=(
         "Read-only access to the Pagila DVD-rental database (PostgreSQL). Explore with "
-        "list_tables, lookup_glossary, find_values and describe_table before writing SQL; "
+        "list_tables (or search_tables for large schemas), lookup_glossary, find_values and "
+        "describe_table before writing SQL; "
         "check expensive queries with explain_sql; run one SELECT at a time with run_sql."
     ),
     # Every request is self-contained: no session state, so any replica can serve it.
@@ -156,7 +158,13 @@ def main() -> None:
             enable_dns_rebinding_protection=True,
             allowed_hosts=["127.0.0.1:*", "localhost:*", "[::1]:*", *args.allowed_host],
         )
-        mcp.run(transport="streamable-http")  # serves http://<host>:<port>/mcp
+        import uvicorn
+
+        # Same as mcp.run(transport="streamable-http"), plus tracing: the ASGI middleware
+        # continues the caller's trace from its `traceparent` header (Phase 7).
+        setup_tracing("mcp-server")
+        app = instrument_asgi(mcp.streamable_http_app())
+        uvicorn.run(app, host=args.host, port=args.port)  # serves http://<host>:<port>/mcp
     else:
         mcp.run()  # stdio: the host starts this process and talks over stdin/stdout
 

@@ -19,6 +19,7 @@ from app.agent.tools import TOOLS, QueryError, ask_user, make_run_sql, remember
 # The SQL agent's tools, in the order the model sees them.
 SQL_AGENT_TOOLS = (
     "list_tables",
+    "search_tables",
     "describe_table",
     "lookup_glossary",
     "find_values",
@@ -67,7 +68,8 @@ def _call_mcp(tool: BaseTool):
 def mcp_toolset(server_tools: list[BaseTool], source: str) -> Toolset:
     """Build the toolset from tools discovered on an MCP server."""
     by_name = {t.name: t for t in server_tools}
-    needed = {"list_tables", "describe_table", "lookup_glossary", "find_values", *GATED}
+    # Everything except the host-only tools, plus the gated pair behind our run_sql.
+    needed = (set(SQL_AGENT_TOOLS) - {"ask_user", "remember", "run_sql"}) | set(GATED)
     missing = needed - set(by_name)
     if missing:
         raise RuntimeError(f"MCP server is missing tools: {sorted(missing)}")

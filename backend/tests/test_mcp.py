@@ -38,6 +38,7 @@ async def test_server_lists_read_only_tools_resources_and_prompt():
 
     assert set(tools) == {
         "list_tables",
+        "search_tables",
         "describe_table",
         "lookup_glossary",
         "find_values",

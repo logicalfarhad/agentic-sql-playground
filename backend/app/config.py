@@ -11,6 +11,9 @@ class Settings(BaseSettings):
 
     # Read-only connection to the dataset the agent queries (Pagila).
     data_db_url: str = "postgresql://agent_ro:agent_ro@localhost:55432/pagila"
+    # Which semantic layer (app/agent/semantic/<dataset>.yaml) describes that database.
+    # "bird" + DATA_DB_URL=.../bird points the agent at the BIRD eval warehouse (Phase 7).
+    dataset: str = "pagila"
     # Read/write connection for agent state: checkpoints, long-term memory (Phase 2).
     agent_db_url: str = "postgresql://agent_app:agent_app@localhost:55432/agent"
 
@@ -47,6 +50,19 @@ class Settings(BaseSettings):
     # Cosine similarity below this = not similar enough; an irrelevant example misleads more
     # than no example. Tune it by looking at scores for real questions.
     min_example_score: float = 0.5
+
+    # --- Schema retrieval (Phase 7) -----------------------------------------------------
+    # For databases with at least `schema_retrieval_min_tables` tables, the harness searches
+    # the schema for the question's most relevant tables before the first LLM call and puts
+    # them in the prompt; the model can also call `search_tables`. "off" disables both.
+    schema_retrieval: Literal["off", "lexical", "semantic", "hybrid"] = "hybrid"
+    schema_retrieval_k: int = 8
+    schema_retrieval_min_tables: int = 30
+
+    # --- Tracing (Phase 7) --------------------------------------------------------------
+    # OpenTelemetry collector of Arize Phoenix, e.g. http://localhost:6006. Empty = off.
+    tracing_endpoint: str = ""
+    tracing_project: str = "agent-playground"
 
     # --- Agent guardrails ------------------------------------------------------------
     max_agent_steps: int = 12  # LLM <-> tool round trips before we give up

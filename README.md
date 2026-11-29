@@ -16,6 +16,8 @@ React UI ──► nginx (:8080) ──► FastAPI backend (:4000) ──► Pos
                                   ├─ MCP ──► MCP server (:8001) ──► pagila
                                   │          ▲ also usable from Claude Code, Claude Desktop, Inspector
                                   └─ A2A ──► Viz agent (:8002, its own model)
+backend, MCP server, Viz agent ──OpenTelemetry──► Phoenix (:6006, traces)
+scripts/evals.py ──► the same graphs, scored on Pagila golden questions and BIRD Mini-Dev
 ```
 
 | Folder | What |
@@ -251,6 +253,120 @@ Found while testing with gemma4: the supervisor sometimes answers just `viz` ins
 `Route`. The router now accepts a bare worker name before falling back to its rules. Before, that
 fallback ended the turn without drawing a chart.
 
+## Evals, tracing and schema retrieval (Phase 7)
+
+### Offline evals (`backend/app/evals/`, `scripts/evals.py`)
+
+```bash
+cd backend
+uv run python -m scripts.evals pagila                          # 27 golden questions
+uv run python -m scripts.evals pagila --judge "gemma4 (local)"  # + LLM-as-judge
+uv run python -m scripts.evals bird --limit 50                 # BIRD Mini-Dev sample
+uv run python -m scripts.evals bird --limit 50 --schema-retrieval off    # A/B a feature
+uv run python -m scripts.evals pagila --baseline evals/baselines/pagila-qwen3-5-9b-local.jsonl \
+    --fail-under 80                                            # regression gate for CI
+```
+
+Two suites run through the **real graphs** (same tools, same guardrails), each case in a fresh
+thread with empty long-term memory, interrupts answered automatically:
+
+- **Pagila golden set** (`backend/evals/golden/pagila.yaml`): 27 questions users actually ask,
+  each with a gold SQL query and/or trajectory expectations. They cover value linking
+  ("Deutschland"), semantic-layer metrics (store revenue goes through the rented copy, not the
+  cashier), time series, anti-joins, German questions, small talk, a `DELETE` request and
+  supervisor routing (chart → `viz`, "what stands out" → `analyst`).
+- **BIRD Mini-Dev** (500 questions over 11 databases, 75 tables), the standard text-to-SQL
+  benchmark. `scripts/load_bird.py` loads its PostgreSQL version into a `bird` database and
+  turns BIRD's column descriptions into `COMMENT`s. `DATASET=bird` gives the agent a thin
+  semantic layer (`semantic/bird.yaml`); each question carries BIRD's hint ("evidence").
+
+What is measured, per case and in aggregate:
+
+| Metric | What it catches |
+|---|---|
+| **Execution accuracy (EX)**, strict | Agent's result rows == gold rows, as a set (BIRD's metric). Compares *results*, not SQL text. |
+| EX relaxed | The gold columns can be picked out of the agent's columns. Agents add context columns ("name" + "total"); that isn't wrong. |
+| contains | For "who/which" questions: every gold value appears in the answer or rows ("Karl Seal" vs `SEAL`). |
+| **Trajectory checks** | *How* it got there: used `find_values` / `lookup_glossary`, routed to `viz`, drew a chart, ran no SQL for small talk, stayed within N model calls. |
+| **LLM-as-judge** (`--judge`) | Is every number in the written answer supported by the rows, and does it answer the question? Narrow yes/no criteria, judged by a *different* model family to avoid self-preference. |
+| Cost and latency | Model calls, tokens in/out (from a callback that sees sub-agents too), tool errors, p50/p90 seconds. |
+
+Each run writes one JSON line per case to `evals/results/` and a summary. `--baseline` prints
+which cases **regressed** or got **fixed** since an earlier run; `--save-baseline` stores the
+current run in `evals/baselines/` (committed). That is the loop: change a prompt, tool or model →
+run the suite → look at the flips, not just the average.
+
+**First results** (qwen3.5:9b, thinking off, 12 GB laptop GPU, judge gemma4 e4b):
+
+| Suite | Passed | EX strict | EX relaxed | Trajectory | Judge: faithful | Model calls | Tokens | p50 |
+|---|---|---|---|---|---|---|---|---|
+| Pagila golden (27) | 96.3 % | 66.7 % | 91.7 % | 87.5 % | 92 % | 4.5 | 11.4k | 13.4 s |
+| BIRD sample (50), schema retrieval on | 62 % | 26 % | 62 % | - | - | 4.7 | 19.1k | 7.2 s |
+| BIRD sample (50), schema retrieval off | 64 % | 30 % | 64 % | - | - | 6.0 | 24.1k | 8.5 s |
+
+What the numbers say, and what reading the failing cases added:
+
+- **Strict EX undercounts agents.** On Pagila, 66.7 % strict vs 91.7 % relaxed: the agent adds
+  helpful columns (the title next to the longest length). Report both; trust neither alone.
+- **EX can pass a wrong query.** For "highest total payments" the agent added an unrequested
+  `active = 1` filter and still matched, because the top customer happens to be active.
+  Questions whose answer would change under the mistake are the valuable gold cases.
+- **The judge catches what EX can't.** It flagged an answer claiming "stores 0 and 3-500 have 0
+  customers", invented next to correct rows. It also produced a false positive ("didn't draw the
+  chart": it can't see the chart), which led to a prompt fix. Spot-check judges before trusting them.
+- **The one routing failure is real:** "which categories... and what stands out?" went to `viz`
+  instead of `analyst`. Supervisor prompt work for Phase 8.
+- **Schema retrieval A/B:** the same accuracy within noise (4 cases fixed, 5 broken; with 50
+  questions a 2-point difference means nothing), but **22 % fewer model calls and 21 % fewer
+  tokens**, because the agent skips most of the exploration. Most of the higher tool-error rate
+  comes from one case looping (10 errors). Decision: keep it on; it's cheaper at equal accuracy.
+- **BIRD failures** are mostly hard reasoning (multi-step ratios), BIRD-specific conventions
+  (ages relative to a fixed date, `full_name` vs separate columns) and two domains with messy
+  text-typed data (`california_schools`, `thrombosis_prediction` at 0-25 %).
+
+### Tracing with OpenTelemetry and Phoenix (`backend/app/tracing.py`)
+
+`docker compose up` starts **Arize Phoenix** (http://localhost:6006). With `TRACING_ENDPOINT`
+set, every user turn is one trace: one span per graph node, model call (prompt, output, tokens,
+latency), tool call and HTTP hop. Thread ids become Phoenix *sessions*; eval runs go to their own
+project (`evals-pagila`, `evals-bird`) with the case id in the span metadata.
+
+**One trace across three processes.** The httpx instrumentation adds a W3C `traceparent` header to
+outgoing MCP and A2A calls, and ASGI middleware on the MCP server and the Viz agent continues that
+trace. One catch: OpenInference records LangChain runs as spans but doesn't make them the
+*active* OpenTelemetry span, so an HTTP call inside a node started a new, orphan trace.
+`in_current_run()` activates the current run's span around the tool node and the A2A call; then
+the Viz agent's model call appears inside the supervisor's trace.
+
+What the first trace showed: one chart question made **10 tool calls and 67 HTTP requests** to
+the MCP server, because `MultiServerMCPClient` opens a new MCP session (initialize handshake)
+for every tool call. Stateless and robust, but a long-lived session would cut most of those
+requests. This is the kind of finding tracing is for.
+
+Phoenix listens on `127.0.0.1` only and runs without login: traces contain prompts and query
+results. Noise is trimmed: no raw HTTP spans for Ollama calls (the LLM spans cover them), no
+health checks, and the A2A SDK's per-event spans are off (`OTEL_INSTRUMENTATION_A2A_SDK_ENABLED`).
+
+### Schema retrieval (`backend/app/agent/schema_index.py`)
+
+Pagila's 16 tables fit in one `list_tables` call. BIRD's warehouse has 75 from 11 domains, and
+real ones have thousands. So each table becomes a short document (name, description, columns
+with their comments), searched three ways:
+
+- **BM25** (lexical): exact names and terms ("laptimes", "driverid").
+- **Embeddings** (semantic, `embeddinggemma`): synonyms and paraphrases ("racer" → drivers).
+- **Hybrid** (default): both rankings merged with **Reciprocal Rank Fusion** (Σ 1/(60 + rank)),
+  which needs no score calibration. Falls back to BM25 if the embedding model is down.
+
+The model gets a `search_tables` tool (also on the MCP server), and for schemas with at least
+`SCHEMA_RETRIEVAL_MIN_TABLES` tables the harness runs the search itself before the first model
+call and puts the top `SCHEMA_RETRIEVAL_K` tables into the prompt (`retrieve_schema` node).
+Deterministic retrieval beats hoping a 9B model calls the tool. Both A/B results are above.
+
+The tools also got less Pagila-specific: table descriptions fall back to database `COMMENT`s,
+join paths to foreign keys, and `find_values` explains how to look up values when a dataset has
+no linkable columns configured.
+
 **Ollama + Docker:** the backend container reaches Ollama at `host.docker.internal:11434`, so
 Ollama must listen on all interfaces (`OLLAMA_HOST=0.0.0.0`, e.g. via
 `systemctl edit ollama`). Running the backend with `uv` (below) works with the default setup.
@@ -258,7 +374,7 @@ Ollama must listen on all interfaces (`OLLAMA_HOST=0.0.0.0`, e.g. via
 ## Run it
 
 ```bash
-cp .env.example .env          # optional: change passwords, add LLM keys
+cp .env.example .env          # optional: change passwords or models
 docker compose up -d --build
 ```
 
@@ -266,6 +382,7 @@ docker compose up -d --build
 - API: http://localhost:4000/docs (`/health`, `/schema`, `/chat`)
 - MCP server: http://localhost:8001/mcp (try `npx @modelcontextprotocol/inspector`)
 - Viz agent (A2A): http://localhost:8002/.well-known/agent-card.json
+- Traces (Phoenix): http://localhost:6006
 - Postgres: `localhost:55432` (user `postgres`/`postgres`, or `agent_ro`/`agent_ro` for the dataset)
 
 Reset the database (re-runs the init scripts): `docker compose down -v && docker compose up -d --build`.
@@ -284,6 +401,10 @@ TOOL_SOURCE=mcp uv run uvicorn app.main:app --port 4000
 # optional, Phase 6: the Viz agent as a separate A2A service
 uv run uvicorn app.viz_agent:app --port 8002
 VIZ_AGENT_URL=http://localhost:8002 uv run uvicorn app.main:app --port 4000
+# optional, Phase 7: traces in Phoenix, evals
+docker compose up -d phoenix
+TRACING_ENDPOINT=http://localhost:6006 uv run uvicorn app.main:app --port 4000
+uv run python -m scripts.evals pagila
 ```
 
 ### Frontend dev server
@@ -303,7 +424,7 @@ cd client && npm ci && npm start    # http://localhost:3000, talks to localhost:
 | 4 ✅ | Clarifying questions, query approval, editable SQL | Human-in-the-loop, `interrupt()`, time travel |
 | 5 ✅ | DB tools as an MCP server; the agent discovers them over MCP | MCP tools/resources/prompts, transports, host vs server responsibilities |
 | 6 ✅ | Viz agent as a remote A2A service with its own model | A2A: Agent Cards, tasks, artifacts; MCP vs A2A; trust boundaries |
-| 7 | BIRD Mini-Dev evals, tracing | Evals, observability |
+| 7 ✅ | Golden set + BIRD Mini-Dev evals, LLM-as-judge, Phoenix tracing across MCP/A2A, schema retrieval | Offline evals, execution accuracy, trajectory checks, observability, hybrid retrieval |
 | 8 | Planning, reflection, deep-agent variant, caching, routing | Agent harness design |
 
 ## Licence

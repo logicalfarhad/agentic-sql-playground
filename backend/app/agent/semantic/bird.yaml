@@ -1,0 +1,18 @@
+# Semantic layer for the BIRD Mini-Dev evaluation database (scripts/load_bird.py).
+#
+# Deliberately thin: BIRD measures how well the agent copes with an unfamiliar, undocumented
+# warehouse. Column meanings come from the COMMENTs the loader adds (BIRD's own description
+# files); per-question hints arrive as "evidence" in the question itself.
+dataset:
+  name: BIRD Mini-Dev
+  description: >
+    A warehouse of 81 tables from 11 unrelated domains (Formula 1, superheroes, Magic cards,
+    European football, a Czech bank, schools in California, a university club, toxicology,
+    thrombosis patients, Stack Exchange, gas-station transactions). Each table's description
+    starts with its domain in brackets, e.g. "[formula_1]"; a question only ever needs tables
+    from one domain.
+  conventions:
+    - Table and column names are lower case; join tables of the same domain only.
+    - Many numbers and dates are stored as text; CAST them before arithmetic or comparisons.
+    - Follow the hint after "Hint:" in the question exactly - it defines the terms.
+    - For ratios and percentages, CAST to REAL before dividing, as integer division truncates.

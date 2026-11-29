@@ -35,6 +35,7 @@ from fastapi import FastAPI
 from app.agent.llm import get_chat_model, resolve_model_id
 from app.agent.workers import choose_chart
 from app.config import get_settings
+from app.tracing import ASGI_OPTIONS, setup_tracing
 
 log = logging.getLogger(__name__)
 
@@ -122,6 +123,11 @@ def create_app(public_url: str | None = None) -> FastAPI:
         agent_executor=VizExecutor(), task_store=InMemoryTaskStore(), agent_card=card
     )
     app = FastAPI(title="Viz agent (A2A)")
+    if setup_tracing("viz-agent"):
+        # Continue the caller's trace: the chart model's span lands inside the supervisor's.
+        from opentelemetry.instrumentation.asgi import OpenTelemetryMiddleware
+
+        app.add_middleware(OpenTelemetryMiddleware, **ASGI_OPTIONS)
     add_a2a_routes_to_fastapi(
         app,
         agent_card_routes=create_agent_card_routes(card),

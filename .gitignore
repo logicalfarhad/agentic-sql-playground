@@ -36,3 +36,7 @@ Thumbs.db
 __pycache__/
 .pytest_cache/
 .ruff_cache/
+
+# Eval datasets (downloaded, not committed)
+/data/
+/backend/evals/results/

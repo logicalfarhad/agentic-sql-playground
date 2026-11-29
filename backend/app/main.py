@@ -31,6 +31,7 @@ from app.agent.swarm import DEFAULT_AGENT, build_swarm, swarm_result, swarm_turn
 from app.agent.toolset import Toolset, load_mcp_toolset, local_toolset
 from app.config import get_settings
 from app.db import close_pools, list_schema, run_readonly
+from app.tracing import setup_tracing, shutdown_tracing
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +41,7 @@ async def lifespan(app: FastAPI):
     # Memory lives in Postgres (agent DB). If it is unreachable the app still starts, with
     # in-process memory that is lost on restart.
     memory = None
+    setup_tracing("backend")  # before any HTTP client exists, so MCP/A2A calls are traced
     app.state.toolset = await _load_toolset()
     try:
         memory = await open_memory(get_settings())
@@ -56,6 +58,7 @@ async def lifespan(app: FastAPI):
     if memory:
         await memory.close()
     close_pools()
+    shutdown_tracing()
 
 
 async def _load_toolset() -> Toolset:
@@ -275,7 +278,11 @@ async def chat(req: ChatRequest, request: Request) -> ChatResponse:
     label, model = _model_for(req.model)
     graph, thread_key = await _graph_for(req.mode, request, model, req.locale)
     thread_id = req.thread_id or str(uuid.uuid4())
-    config = {"configurable": {"thread_id": thread_key(thread_id)}}
+    config = {
+        "configurable": {"thread_id": thread_key(thread_id)},
+        # Phoenix groups traces by session (thread) and user from this metadata.
+        "metadata": {"session_id": thread_id, "user_id": req.user_id, "mode": req.mode},
+    }
     if req.fork_from:
         config["configurable"]["checkpoint_id"] = req.fork_from
     if req.mode == "supervisor":

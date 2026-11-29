@@ -35,14 +35,32 @@ from app.agent.memory import facts_ns
 from app.agent.semantic import joins_for, load_semantic_layer, search_glossary, table_info
 from app.agent.sql_guard import UnsafeSQLError, validate_sql
 from app.config import get_settings
-from app.db import list_schema, run_readonly
+from app.db import list_foreign_keys, list_schema, run_readonly
 
 PREVIEW_ROWS = 15  # rows of a result the LLM gets to see
 
 
 @lru_cache
+def _catalogue() -> list[dict]:
+    return list_schema()
+
+
 def _schema() -> dict[str, list[dict]]:
-    return {t["table"]: t["columns"] for t in list_schema()}
+    return {t["table"]: t["columns"] for t in _catalogue()}
+
+
+def _table_description(table: str) -> str:
+    """Curated description from the semantic layer, else the database's COMMENT."""
+    curated = table_info(table).get("description")
+    if curated:
+        return curated
+    comment = next((t["description"] for t in _catalogue() if t["table"] == table), None)
+    return comment or "(no description)"
+
+
+@lru_cache
+def _foreign_keys() -> tuple[str, ...]:
+    return tuple(list_foreign_keys())
 
 
 # Errors from the database or its connection pool. Tools return them as text instead of
@@ -90,12 +108,52 @@ def list_tables() -> str:
         schema = _schema()
     except DB_ERRORS as e:
         return _db_error(e)
-    lines = [
-        f"- {name}: {table_info(name).get('description', '(no description)')}"
-        for name in sorted(schema)
-    ]
+    lines = [f"- {name}: {_table_description(name)}" for name in sorted(schema)]
     conventions = "\n".join(f"- {c}" for c in load_semantic_layer()["dataset"]["conventions"])
     return "Tables:\n" + "\n".join(lines) + "\n\nConventions:\n" + conventions
+
+
+@lru_cache
+def _schema_index():
+    from app.agent.schema_index import SchemaIndex, default_embeddings, table_docs
+
+    curated = {
+        t: info.get("description", "") for t, info in load_semantic_layer()["tables"].items()
+    }
+    return SchemaIndex(table_docs(_catalogue(), curated), default_embeddings())
+
+
+def retrieve_tables(query: str, k: int | None = None, *, force: bool = False) -> str:
+    """The most relevant tables for `query`, or "" when the schema is small enough to list."""
+    s = get_settings()
+    if s.schema_retrieval == "off":
+        return ""
+    schema = _schema()
+    if not force and len(schema) < s.schema_retrieval_min_tables:
+        return ""
+    hits = _schema_index().search(query, k or s.schema_retrieval_k, s.schema_retrieval)
+    lines = [
+        f"- {d.table}: {d.description} | columns: {', '.join(c['name'] for c in schema[d.table])}"
+        for d in hits
+    ]
+    return f"Most relevant of {len(schema)} tables for this question:\n" + "\n".join(lines)
+
+
+@tool
+def search_tables(
+    query: Annotated[
+        str, Field(description="What you are looking for, e.g. 'lap times of drivers in a race'")
+    ],
+) -> str:
+    """Search the schema for the tables most relevant to a question or concept.
+
+    Use it when the database has many tables, or when you can't find a table for something
+    the question mentions. Returns table names, descriptions and column names.
+    """
+    try:
+        return retrieve_tables(query, force=True) or "Schema retrieval is turned off."
+    except DB_ERRORS as e:
+        return _db_error(e)
 
 
 @tool
@@ -118,8 +176,7 @@ def describe_table(
 
     parts = []
     for t in tables:
-        info = table_info(t)
-        col_notes = info.get("columns", {})
+        col_notes = table_info(t).get("columns", {})
         cols = schema[t]
         col_lines = "\n".join(
             f"  - {c['name']} ({c['type']})"
@@ -142,11 +199,15 @@ def describe_table(
         except DB_ERRORS as e:
             samples = _db_error(e)
         parts.append(
-            f"## {t}\n{info.get('description', '')}\nColumns:\n{col_lines}\n"
+            f"## {t}\n{_table_description(t)}\nColumns:\n{col_lines}\n"
             f"Sample rows: {_to_json(samples)}"
         )
 
-    joins = joins_for(set(tables))
+    try:
+        foreign_keys = _foreign_keys()
+    except DB_ERRORS:
+        foreign_keys = ()
+    joins = joins_for(set(tables), list(foreign_keys))
     parts.append("## Join paths\n" + "\n".join(f"- {j}" for j in joins))
     return "\n\n".join(parts)
 
@@ -319,6 +380,11 @@ def find_values(
     # Value linking: lexical (trigram) matching handles typos and casing. It does NOT know
     # that "Deutschland" means "Germany" - semantic matching would need embeddings.
     linkable = load_semantic_layer()["linkable_columns"]
+    if not linkable:
+        return (
+            "Value lookup is not set up for this database. Check the stored spelling with "
+            "run_sql, e.g. SELECT DISTINCT col FROM t WHERE col ILIKE '%word%' LIMIT 20."
+        )
     parts = []
     for i, (label, expr) in enumerate(linkable.items()):
         table = label.split(".")[0]
@@ -370,5 +436,5 @@ async def remember(
 # The database tools: they only read the database, so they can live in any process - here,
 # or behind the MCP server (app/mcp_server.py). `ask_user`, `remember` and the approval gate
 # in run_sql need the agent's runtime (interrupts, store), so they always stay in the host.
-DB_TOOLS = [list_tables, describe_table, lookup_glossary, find_values]
+DB_TOOLS = [list_tables, search_tables, describe_table, lookup_glossary, find_values]
 TOOLS = [*DB_TOOLS, ask_user, run_sql, remember]

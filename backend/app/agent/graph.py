@@ -1,6 +1,6 @@
 r"""The Phase 1 SQL agent: a hand-built ReAct loop in LangGraph.
 
-    START -> recall -> agent --(tool calls)--------> tools -> record_results -> agent -> ...
+    START -> recall -> retrieve_schema -> agent --(tool calls)--------> tools -> record_results -> agent -> ...
                              |--(SQL in text, never run)--> nudge -> agent
                              \--(final answer)------------> END
 
@@ -20,6 +20,9 @@ Concepts shown here:
   * Output check: weaker models often *write* SQL in their answer instead of calling
     `run_sql`. The router catches that and sends the model back with a correction - a tiny
     example of the "validate the output, then retry" harness pattern.
+  * Schema retrieval (Phase 7): for a large database the harness - not the model - searches
+    the schema for the question's likely tables before the first LLM call. Deterministic
+    retrieval is more reliable than hoping a small model calls the search tool itself.
   * Step budget: a hard cap on LLM calls so a confused model can't loop forever; when it
     is hit the agent must answer with what it has. `recursion_limit` is the backstop.
 """
@@ -38,11 +41,14 @@ from langgraph.store.base import BaseStore
 
 from app.agent.context import AgentContext
 from app.agent.memory import EXAMPLES_NS, facts_ns, user_examples_ns
+from app.agent.semantic import load_semantic_layer
 from app.agent.toolset import Toolset, local_toolset
 from app.config import get_settings
+from app.tracing import traced_tool_call
 
-SYSTEM_PROMPT = """You are a careful data analyst for a DVD-rental company. You answer questions \
-by querying its PostgreSQL database (the Pagila dataset) with the tools you have.
+SYSTEM_PROMPT = """You are a careful data analyst. You answer questions by querying a \
+PostgreSQL database ({dataset}) with the tools you have.
+{description}
 
 How to work:
 1. If the question is small talk or not about the data, just answer briefly - no tools.
@@ -69,7 +75,7 @@ If the user rejects a query, don't run it again unchanged.
 Follow-up questions ("and per store?", "only 2025") refer to the conversation so far - reuse
 and adapt your previous query. If the user states a lasting preference or asks you to
 remember something, call `remember`.
-{memory}
+{schema}{memory}
 Reply in {language}."""
 
 LANGUAGES = {"en": "English", "de": "German"}
@@ -85,6 +91,8 @@ class AgentState(MessagesState):
     # Filled by `recall` from long-term memory.
     examples: list[dict]
     user_facts: list[str]
+    # Filled by `retrieve_schema` for large databases (Phase 7).
+    schema_hint: str
 
 
 async def recall(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
@@ -112,6 +120,46 @@ async def recall(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
         ],
         "user_facts": [f.value["text"] for f in facts],
     }
+
+
+_TABLE_COUNT = re.compile(r"of (\d+) tables")
+
+
+def make_retrieve_schema(search: BaseTool):
+    """Node: put the question's most relevant tables into the prompt (large schemas only).
+
+    `search` is the toolset's `search_tables` - in-process or over MCP, the node doesn't care.
+    """
+
+    small_schema = False  # learnt from the first search; saves a round trip per turn
+
+    async def retrieve_schema(state: AgentState) -> dict:
+        nonlocal small_schema
+        settings = get_settings()
+        if settings.schema_retrieval == "off" or small_schema:
+            return {"schema_hint": ""}
+        try:
+            hint = str(await search.ainvoke({"query": state["question"]}))
+        except Exception:  # noqa: BLE001 - retrieval is an optimisation; never fail the turn
+            return {"schema_hint": ""}
+        found = _TABLE_COUNT.search(hint)
+        if found and int(found.group(1)) < settings.schema_retrieval_min_tables:
+            small_schema = True  # list_tables is cheap and complete
+        if not found or small_schema:
+            return {"schema_hint": ""}
+        return {"schema_hint": hint}
+
+    return retrieve_schema
+
+
+def _schema_block(state: AgentState) -> str:
+    hint = state.get("schema_hint")
+    if not hint:
+        return ""
+    return (
+        "\nSchema search found these tables for the current question (start with them; use "
+        f"search_tables or list_tables if something is missing):\n{hint}\n"
+    )
 
 
 def _memory_block(state: AgentState) -> str:
@@ -183,7 +231,14 @@ async def agent_step(
     llm_calls = state.get("llm_calls", 0)
     budget = get_settings().max_agent_steps
     language = LANGUAGES.get(ctx.locale.split("-")[0], "English")
-    system = SYSTEM_PROMPT.format(language=language, memory=_memory_block(state))
+    dataset = load_semantic_layer()["dataset"]
+    system = SYSTEM_PROMPT.format(
+        dataset=dataset["name"],
+        description=dataset["description"].strip(),
+        schema=_schema_block(state),
+        language=language,
+        memory=_memory_block(state),
+    )
     messages = [SystemMessage(system), *_history(state)]
 
     over_budget = llm_calls >= budget - 1
@@ -248,7 +303,8 @@ def build_graph(
     toolset: Toolset | None = None,
 ):
     # Phase 5: the tools are local functions or proxies to the MCP server - same graph.
-    tools = (toolset or local_toolset()).sql_agent_tools()
+    toolset = toolset or local_toolset()
+    tools = toolset.sql_agent_tools()
 
     async def agent(state: AgentState, runtime: Runtime[AgentContext]) -> dict:
         return await agent_step(state, runtime, tools)
@@ -256,12 +312,17 @@ def build_graph(
     builder = StateGraph(AgentState, context_schema=AgentContext)
     builder.add_node("recall", recall)
     builder.add_node("agent", agent)
-    builder.add_node("tools", ToolNode(tools))
+    builder.add_node("tools", ToolNode(tools, awrap_tool_call=traced_tool_call))
     builder.add_node("record_results", record_results)
     builder.add_node("nudge", nudge)
 
     builder.add_edge(START, "recall")
-    builder.add_edge("recall", "agent")
+    if "search_tables" in toolset.tools:
+        builder.add_node("retrieve_schema", make_retrieve_schema(toolset.tools["search_tables"]))
+        builder.add_edge("recall", "retrieve_schema")
+        builder.add_edge("retrieve_schema", "agent")
+    else:
+        builder.add_edge("recall", "agent")
     # Like the prebuilt `tools_condition`, plus the unexecuted-SQL check.
     builder.add_conditional_edges("agent", route_after_agent)
     builder.add_edge("nudge", "agent")
@@ -278,6 +339,7 @@ def new_turn(question: str) -> dict:
         "sql": None,
         "rows": None,
         "llm_calls": 0,
+        "schema_hint": "",
     }
 
 

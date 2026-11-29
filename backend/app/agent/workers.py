@@ -31,6 +31,7 @@ from app.agent.graph import graph as default_sql_graph
 from app.agent.tools import DB_ERRORS, _db_error, _schema, _to_json, list_tables
 from app.config import get_settings
 from app.db import run_readonly
+from app.tracing import in_current_run
 
 log = logging.getLogger(__name__)
 
@@ -261,7 +262,8 @@ async def viz(state: dict, runtime: Runtime[AgentContext]) -> dict:
         from app.agent.a2a_client import ask_viz_agent
 
         try:
-            remote = await ask_viz_agent(url, state["question"], rows)
+            with in_current_run():  # the remote agent's spans join this trace (Phase 7)
+                remote = await ask_viz_agent(url, state["question"], rows)
             # Its answer is untrusted input too: same validation as our own LLM's spec.
             chart = (
                 validate_chart(ChartSpec(**remote), rows) or fallback_chart(rows, state["question"])

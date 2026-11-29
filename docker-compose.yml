@@ -34,6 +34,12 @@ services:
        "--allowed-host", "mcp:8001"]
     environment:
       DATA_DB_URL: postgresql://agent_ro:${AGENT_RO_PASSWORD:-agent_ro}@postgres:5432/pagila
+      TRACING_ENDPOINT: ${TRACING_ENDPOINT-http://phoenix:6006}
+      # search_tables embeds the schema (Phase 7); without Ollama it falls back to BM25.
+      OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-ollama:embeddinggemma}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "8001:8001"
     healthcheck:
@@ -58,6 +64,9 @@ services:
       VIZ_MODEL: ${VIZ_MODEL:-gemma4 (local)}
       VIZ_PUBLIC_URL: http://viz:8002 # the URL the Agent Card advertises to callers
       OLLAMA_BASE_URL: ${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      TRACING_ENDPOINT: ${TRACING_ENDPOINT-http://phoenix:6006}
+      # The A2A SDK's own spans (one per event-queue step) drown the agent's; keep ours.
+      OTEL_INSTRUMENTATION_A2A_SDK_ENABLED: "false"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -67,6 +76,24 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+    networks: [app]
+
+  # Phase 7: Arize Phoenix collects OpenTelemetry traces from backend, mcp and viz.
+  # UI at http://localhost:6006. Traces persist in the phoenix_data volume (SQLite).
+  phoenix:
+    container_name: agent_phoenix
+    image: arizephoenix/phoenix:version-21.1.0
+    restart: unless-stopped
+    environment:
+      PHOENIX_WORKING_DIR: /mnt/data
+      # Phoenix requires login when it listens beyond loopback (as in a container). For this
+      # local playground: no login, but the UI/collector is only published on 127.0.0.1.
+      # Traces contain prompts and query results - don't expose this port.
+      PHOENIX_ENABLE_AUTH: "false"
+    ports:
+      - "127.0.0.1:6006:6006"
+    volumes:
+      - phoenix_data:/mnt/data
     networks: [app]
 
   backend:
@@ -87,6 +114,9 @@ services:
       MCP_URL: http://mcp:8001/mcp
       # Phase 6: charts come from the remote Viz agent over A2A (empty = in-process).
       VIZ_AGENT_URL: ${VIZ_AGENT_URL-http://viz:8002}
+      # Phase 7: traces to Phoenix (empty = off). Tracing never blocks a request.
+      TRACING_ENDPOINT: ${TRACING_ENDPOINT-http://phoenix:6006}
+      OTEL_INSTRUMENTATION_A2A_SDK_ENABLED: "false"
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -120,6 +150,7 @@ services:
 
 volumes:
   pgdata:
+  phoenix_data:
 
 networks:
   app:
