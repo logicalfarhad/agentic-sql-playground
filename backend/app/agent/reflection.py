@@ -53,7 +53,21 @@ def _decimals(text: str) -> int:
     return len(text.split(".")[1]) if "." in text else 0
 
 
-def unsupported_numbers(answer: str, rows: list[dict], *also: str) -> list[str]:
+def _facts(rows: list[dict]) -> list[float]:
+    """What one result states: its values, its row count and its column totals."""
+    known = [n for row in rows for v in row.values() for n in _numbers_in(v)]
+    known.append(float(len(rows)))
+    # Column totals: "1,000 films in all languages" sums a column.
+    for column in rows[0] if rows else []:
+        numbers = [float(r[column]) for r in rows if _is_number(r.get(column))]
+        if numbers:
+            known.append(sum(numbers))
+    return known
+
+
+def unsupported_numbers(
+    answer: str, rows: list[dict], *also: str, earlier: list[list[dict]] = ()
+) -> list[str]:
     """Numbers in the answer that no value in the result (or the question/SQL) supports.
 
     A number is supported if some result value rounds to it at the answer's precision -
@@ -62,14 +76,14 @@ def unsupported_numbers(answer: str, rows: list[dict], *also: str) -> list[str]:
     For small results, the sum or difference of two values counts too: "388 in total" from
     178 and 210 is right arithmetic, and "780.98 more" when the gap is 2,790.98 is not -
     the check verifies the model's maths instead of forbidding it.
+
+    `earlier` are the turn's other query results: an answer may quote any of them ("500
+    stores" from a count, then the customers per store from a second query).
     """
     values = [n for row in rows for v in row.values() for n in _numbers_in(v)]
-    known = [*values, float(len(rows))]
-    # Column totals: "1,000 films in all languages" sums a column.
-    for column in rows[0] if rows else []:
-        numbers = [float(r[column]) for r in rows if _is_number(r.get(column))]
-        if numbers:
-            known.append(sum(numbers))
+    known = _facts(rows)
+    for result in earlier:
+        known += _facts(result[:200])
     known += [n for text in also for n in _numbers_in(text)]
     if len(values) <= PAIRWISE_MAX:
         known += [a + b for i, a in enumerate(values) for b in values[i + 1 :]]
@@ -90,8 +104,20 @@ def unsupported_numbers(answer: str, rows: list[dict], *also: str) -> list[str]:
     return problems
 
 
-def check(question: str, sql: str | None, rows: list[dict] | None, answer: str) -> str | None:
-    """Deterministic review. Returns the problem to give back to the agent, or None."""
+def check(
+    question: str,
+    sql: str | None,
+    rows: list[dict] | None,
+    answer: str,
+    earlier: list[list[dict]] = (),
+    seen: list[str] = (),
+) -> str | None:
+    """Deterministic review. Returns the problem to give back to the agent, or None.
+
+    `rows` is the last query's result; `earlier` the turn's other results and `seen` the
+    text of its other tool outputs (sample rows, the glossary). The answer may quote any of
+    them: a number the agent read this turn is not made up.
+    """
     if rows is None:
         return None  # no query ran (small talk, refusal): nothing to check
     if not rows:
@@ -106,10 +132,13 @@ def check(question: str, sql: str | None, rows: list[dict] | None, answer: str) 
             "rows. Check the filters and joins."
         )
     # Only the first rows are scanned (cost); the real row count is passed separately.
-    bad = unsupported_numbers(answer, rows[:200], question, sql or "", str(len(rows)))
+    bad = unsupported_numbers(
+        answer, rows[:200], question, sql or "", str(len(rows)), *seen, earlier=earlier
+    )
     if bad:
         return (
-            f"Your answer states numbers that are not in the query result: {', '.join(bad)}. "
+            "Your answer states numbers that none of your query results or tool outputs "
+            f"show: {', '.join(bad)}. "
             "Only report numbers from the result. If you need a derived number (a share, a "
             "difference), compute it in SQL with run_sql, don't work it out yourself."
         )

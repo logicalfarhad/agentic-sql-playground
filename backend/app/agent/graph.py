@@ -330,6 +330,20 @@ def record_results(state: AgentState) -> dict:
     return update
 
 
+def turn_results(messages: list) -> list[list[dict]]:
+    """Every successful run_sql result of the current turn, oldest first."""
+    return [
+        m.artifact["rows"]
+        for m in messages[turn_start(messages) :]
+        if isinstance(m, ToolMessage) and m.name == "run_sql" and m.artifact
+    ]
+
+
+def turn_tool_text(messages: list) -> list[str]:
+    """The text of every tool output of the current turn (what the model has read)."""
+    return [m.text for m in messages[turn_start(messages) :] if isinstance(m, ToolMessage)]
+
+
 _SQL_IN_TEXT = re.compile(r"```sql|^\s*(SELECT|WITH)\s", re.IGNORECASE | re.MULTILINE)
 
 
@@ -365,7 +379,9 @@ async def reflect(
     answer = state["messages"][-1].text or ""
     args = (question_of(state), state.get("sql"), state.get("rows"), answer)
     count = state.get("reflections", 0) + 1
-    problem, source = check(*args), "checks"
+    # The answer may quote anything the agent read this turn, not only the last result.
+    seen = {"earlier": turn_results(state["messages"]), "seen": turn_tool_text(state["messages"])}
+    problem, source = check(*args, **seen), "checks"
     if problem is None and s.reflection == "critic" and state.get("rows"):
         # A stronger critic catches more of the small model's mistakes than self-review.
         critic = escalation_model() or runtime.context.model
@@ -377,8 +393,10 @@ async def reflect(
     if escalate:
         review["escalated_to"] = s.escalation_model
     feedback = HumanMessage(
-        f"Review of your answer: {problem}\nFix the query if needed (run_sql), then answer "
-        "the question again.",
+        f"Review of your draft answer: {problem}\nFix the query if needed (run_sql), then "
+        "write the final answer to the user's question. The user has seen neither the draft "
+        "nor this review: answer as if for the first time, without mentioning or apologising "
+        "for either.",
         name=HARNESS,
         additional_kwargs={"reflection": review},
     )

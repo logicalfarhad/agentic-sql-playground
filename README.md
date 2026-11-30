@@ -415,8 +415,9 @@ agent --(answer after a query)--> reflect --(problem)--> agent      (one more tr
 | `checks` (default) | Deterministic: empty result, all-NULL result (an aggregate over no rows), **numbers in the answer that the result doesn't support** | free |
 | `critic` | Checks, then an LLM reviews question + SQL + rows + answer for semantic errors (a filter nobody asked for, a missing one, wrong aggregation, ranking without ORDER BY) | one model call per answer |
 
-The number check is the useful one. A number passes if a result value rounds to it, a ratio
-matches it as a percentage, or (for small results) it is the sum or difference of two values.
+The number check is the useful one. A number passes if something the agent read this turn (any
+query result, any tool output) rounds to it, a ratio matches it as a percentage, or (for a small
+last result) it is the sum or difference of two values.
 So "388 in total" from 178 and 210 passes, and "Action is $780.98 ahead of Family" fails when the
 real gap is $2,790.98. It verifies the model's arithmetic instead of forbidding it. Both
 hallucinations the Phase 7 judge found ("stores 0 and 3-500", the analyst's wrong difference)
@@ -507,12 +508,14 @@ case (3.2 points) is noise:
 |---|---|---|---|---|---|---|---|
 | SQL agent, reflection `off` | 90.3 % | 75.0 % | 3/4 | - | 4.5 | 12.1k | 6.5 / 10.5 s |
 | SQL agent, reflection `checks`* | 87.1 % | 71.4 % | 3/4 | 32 % | 5.0 | 14.5k | 6.7 / 13.4 s |
-| SQL agent, reflection `checks`, fixed | 83.9 % | 67.9 % | 3/4 | 23 % | 4.9 | 13.8k | 6.6 / 11.9 s |
+| `checks`, fixed, last result only | 83.9 % | 67.9 % | 3/4 | 23 % | 4.9 | 13.8k | 6.6 / 11.9 s |
+| `checks`, every query of the turn | 87.1 % | 71.4 % | 3/4 | 19 % | 4.8 | 13.3k | 6.9 / 10.9 s |
+| **`checks`, everything read this turn** (current) | 90.3 % | 75.0 % | 3/4 | 16 % | 4.8 | 13.4k | 6.6 / 11.3 s |
 | SQL agent, reflection `critic`* | 83.9 % | 67.9 % | 3/4 | 87 % | 6.7 | 18.5k | 10.6 / 17.4 s |
 | Plan-and-execute (`--design planner`) | 87.1 % | 75.0 % | **4/4** | 6 % | 6.2 | 13.0k | 7.6 / 13.4 s |
 | Deep agent (`--design deep`) | **93.5 %** | 78.6 % | 3/4 | 10 % | 6.8 | 17.6k | 9.0 / 17.0 s |
 
-\* Before the number-check fix described below. EX relaxed is lower than Phase 7's 91.7 % because
+\* Before the number-check fixes described below. EX relaxed is lower than Phase 7's 91.7 % because
 the four new compound questions are scored by `contains`, not by rows. The supervisor's routing
 cases pass in every run, including the Phase 7 failure ("what stands out" → `analyst`).
 
@@ -523,15 +526,20 @@ What reading the cases showed:
   were correct column totals ("1,000 films in all languages") it couldn't verify yet. Its one
   regression (customers per store) was a bug: it compared against the first 200 rows only, so a
   correct "500 stores" looked made up. Both are fixed, with tests.
-- **The fixed check still doesn't pay, for a reason the fix didn't touch.** The rerun passed two
-  cases fewer than `off` (one of them never reviewed, so noise). Of its seven reviews, one
-  caught a real mistake (the 26,255.84 again). Three were false alarms with one cause: the check
-  compares the answer with the *last* query's result only, and the answer quoted numbers from
-  an earlier query in the same turn ("500 stores", the actor's "42 films", the years 2022 and
-  2026). One of those turned the correct customers-per-store answer into a wrong one. A retry
-  also leaks the review into the answer the user reads ("You're right - I misread…"). The next
-  step is to check against every result of the turn and keep the feedback out of the answer.
-  Until then the numbers argue for `REFLECTION=off`; the code default is still `checks`.
+- **What the check may compare against matters more than how it compares.** Fixing the row
+  count still left it two cases behind `off`. Of its seven reviews, three were false alarms
+  with one cause: it compared the answer with the *last* query's result only. The model also
+  quotes an earlier query of the turn (the actor's "42 films") and other tool output it has
+  read ("500 stores", the years 2022 and 2026 from `describe_table`'s sample rows). One false
+  alarm turned a correct answer into a wrong one, and every retry leaked the review into the
+  answer ("You're right - I misread…"). Now the check accepts any number the agent read this
+  turn (sums and differences only within the last result), and the feedback says the user has
+  seen neither the draft nor the review. Result: the same pass rate as `off`, no case flipped,
+  and a wrong monthly revenue (26,255.84) fixed before the user saw it. The pass rate can't
+  show that, because it scores the rows, not the prose. One more caught number ("about
+  $25,241") came back unchanged in the retry: one review is a nudge, not a guarantee. Cost: 0.3 more model calls and 11 % more tokens
+  per question. Remaining false alarms: "about 9,000" for 9,020, and "IDs 3-499" (an id
+  range). So `checks` stays the default.
 - **Self-critique with the same 9B model hurts.** The LLM critic flagged 87 % of answers,
   most often for `LIMIT 5000`, a limit the *harness* appends to every query, not the
   model. It "fixed" three correct answers into wrong ones. One of them: it rejected the correct

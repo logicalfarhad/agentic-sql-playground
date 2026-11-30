@@ -124,6 +124,50 @@ async def test_reflection_sends_a_wrong_answer_back_once(make_model):
     assert "1,780" in steps[1]["args"]["problem"]
 
 
+def test_check_accepts_numbers_from_earlier_results_of_the_turn():
+    stores = [{"store_id": 1, "customers": 526}, {"store_id": 2, "customers": 473}]
+    answer = "Of the 500 stores, store 1 has 526 customers and store 2 has 473."
+    assert "500" in check("Customers per store?", "SELECT ...", stores, answer)
+    assert check("Customers per store?", "SELECT ...", stores, answer, [[{"n": 500}]]) is None
+    # An earlier result's totals count, its pairwise sums don't (only the last result's do).
+    earlier = [[{"rating": "G", "n": 178}, {"rating": "NC-17", "n": 210}]]
+    assert check("q", "SELECT ...", stores, "388 films, 999 customers.", earlier) is None
+    assert "1,234" in check("q", "SELECT ...", stores, "1,234 films.", earlier)
+    # Numbers from other tool outputs (sample rows, the glossary) were read, not made up.
+    sample = 'Sample rows: [{"payment_date": "2022-01-29"}, {"payment_date": "2026-07-28"}]'
+    answer = "42 films were never rented between 2022 and 2026."
+    assert "2022" in check("q", "SELECT ...", [{"n": 42}], answer)
+    assert check("q", "SELECT ...", [{"n": 42}], answer, seen=[sample]) is None
+
+
+async def test_reflection_knows_every_query_of_the_turn(make_model):
+    count_nc17 = "SELECT COUNT(*) AS n FROM film WHERE rating = 'NC-17'"  # 210
+    model = make_model(
+        [
+            tool_call("run_sql", {"sql": COUNT_G}, "c1"),
+            tool_call("run_sql", {"sql": count_nc17}, "c2"),
+            AIMessage("178 films are rated G and 210 NC-17."),  # quotes both queries
+        ]
+    )
+    result = await ask(build_graph(), new_turn("How many G and NC-17 films?"), model)
+    assert result["messages"][-1].text == "178 films are rated G and 210 NC-17."
+    steps = [s["tool"] for s in sql_graph.tool_trace(result["messages"])]
+    assert steps == ["run_sql", "run_sql"]  # no review sent it back
+
+
+async def test_review_feedback_keeps_the_draft_from_the_user(make_model):
+    model = make_model(
+        [
+            tool_call("run_sql", {"sql": COUNT_G}, "c1"),
+            AIMessage("There are 1,780 G films."),
+            AIMessage("There are 178 G films."),
+        ]
+    )
+    result = await ask(build_graph(), new_turn("How many G films?"), model)
+    feedback = next(m for m in result["messages"] if m.additional_kwargs.get("reflection"))
+    assert "has seen neither the draft nor this review" in feedback.text
+
+
 async def test_reflection_gives_up_after_max_reflections(make_model):
     model = make_model(
         [
