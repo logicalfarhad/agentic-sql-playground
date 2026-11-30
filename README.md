@@ -507,6 +507,7 @@ case (3.2 points) is noise:
 |---|---|---|---|---|---|---|---|
 | SQL agent, reflection `off` | 90.3 % | 75.0 % | 3/4 | - | 4.5 | 12.1k | 6.5 / 10.5 s |
 | SQL agent, reflection `checks`* | 87.1 % | 71.4 % | 3/4 | 32 % | 5.0 | 14.5k | 6.7 / 13.4 s |
+| SQL agent, reflection `checks`, fixed | 83.9 % | 67.9 % | 3/4 | 23 % | 4.9 | 13.8k | 6.6 / 11.9 s |
 | SQL agent, reflection `critic`* | 83.9 % | 67.9 % | 3/4 | 87 % | 6.7 | 18.5k | 10.6 / 17.4 s |
 | Plan-and-execute (`--design planner`) | 87.1 % | 75.0 % | **4/4** | 6 % | 6.2 | 13.0k | 7.6 / 13.4 s |
 | Deep agent (`--design deep`) | **93.5 %** | 78.6 % | 3/4 | 10 % | 6.8 | 17.6k | 9.0 / 17.0 s |
@@ -521,8 +522,16 @@ What reading the cases showed:
   monthly revenue reported as 26,255.84 where the data says 26,254.84. Most of its other flags
   were correct column totals ("1,000 films in all languages") it couldn't verify yet. Its one
   regression (customers per store) was a bug: it compared against the first 200 rows only, so a
-  correct "500 stores" looked made up. Both are fixed, with tests. The `checks` row predates the
-  fix, so `checks` stays the default until a rerun measures the fixed version.
+  correct "500 stores" looked made up. Both are fixed, with tests.
+- **The fixed check still doesn't pay, for a reason the fix didn't touch.** The rerun passed two
+  cases fewer than `off` (one of them never reviewed, so noise). Of its seven reviews, one
+  caught a real mistake (the 26,255.84 again). Three were false alarms with one cause: the check
+  compares the answer with the *last* query's result only, and the answer quoted numbers from
+  an earlier query in the same turn ("500 stores", the actor's "42 films", the years 2022 and
+  2026). One of those turned the correct customers-per-store answer into a wrong one. A retry
+  also leaks the review into the answer the user reads ("You're right - I misread…"). The next
+  step is to check against every result of the turn and keep the feedback out of the answer.
+  Until then the numbers argue for `REFLECTION=off`; the code default is still `checks`.
 - **Self-critique with the same 9B model hurts.** The LLM critic flagged 87 % of answers,
   most often for `LIMIT 5000`, a limit the *harness* appends to every query, not the
   model. It "fixed" three correct answers into wrong ones. One of them: it rejected the correct
@@ -542,8 +551,22 @@ What reading the cases showed:
   solved the store-revenue case that every other design misses. Delegating with one standalone
   question per `task` helps with the semantic layer. That is one case on one run; it needs a
   repeat before it means anything.
-- **Not yet measured:** escalation to `gemma4:26b`, the fixed `checks` rerun, and BIRD-50 with
-  and without reflection (in progress when this was written).
+BIRD-50 (the Phase 7 subset), same model, SQL agent:
+
+| Run | Passed | EX strict | EX relaxed | Answers reviewed | Model calls | Tokens | p50 / p90 | Tool errors |
+|---|---|---|---|---|---|---|---|---|
+| Reflection `off` | 64 % | 26 % | 64 % | - | 4.6 | 17.9k | 7.9 / 21.1 s | 12.3 % |
+| Reflection `checks`* | 64 % | 30 % | 64 % | 12 % | 5.1 | 21.0k | 7.3 / 25.4 s | 5.9 % |
+
+\* Before the number-check fix.
+
+- **On BIRD, reflection changes nothing measurable.** Six cases flipped (three fixed, three
+  regressed), and none of the six was ever reviewed, so the flips are run-to-run noise. Of the
+  six reviewed cases, three passed. BIRD questions fail on the SQL (a wrong join, a misread
+  evidence hint), and a check that compares the answer's numbers with the result can't see a
+  wrong query. That needs a different review: the critic with a stronger model, or execution
+  feedback against expected shapes.
+- **Not yet measured:** escalation to `gemma4:26b` (`ESCALATION_MODEL`).
 
 ## Run it
 
