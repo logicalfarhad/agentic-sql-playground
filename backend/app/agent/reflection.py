@@ -6,6 +6,8 @@ chance. Two kinds of review, cheapest first:
 
   checks  deterministic, free: an empty result, an all-NULL result (an aggregate over no
           rows), numbers in the answer that appear nowhere in the result (hallucination).
+          The feedback contains the right totals, computed in code. If the second answer
+          is still wrong, it goes out with a visible note (`with_note`).
   critic  an LLM reads question + SQL + a sample of rows + answer and looks for semantic
           errors code can't see: a filter nobody asked for, a missing filter, the wrong
           aggregation, a "top N" without ORDER BY.
@@ -24,15 +26,39 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from langchain_core.language_models import BaseChatModel
+from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, Field
 
+from app.config import get_settings
+
+NOTE = "Please check:"  # starts the note under an answer whose numbers stayed wrong
 SAMPLE_ROWS = 15
+MAX_ROWS = 200  # rows whose single values are compared (cost); totals always use every row
+MAX_NAMED = 10
+ROUGH = 0.075  # how far "about 100" may be from the real value (105.56)
 PAIRWISE_MAX = 60  # verify sums/differences of result values only for small results
 
 # A number as written in prose: 1,234.5  -12  0.75 (not part of a word like "pg13").
 _NUMBER = re.compile(r"(?<![\w.])-?\d{1,3}(?:,\d{3})+(?:\.\d+)?|(?<![\w.])-?\d+(?:\.\d+)?")
 # Numbers we can't check against raw values: abbreviated, or scaled units.
 _SCALED = re.compile(r"\s*(?:k\b|m\b|bn\b|thousand|million|billion|mio|mrd)", re.IGNORECASE)
+
+_PERCENT = re.compile(r"[*_\s]*(?:%|percent)")
+# "about $25,000", "between 70-90", "from around 1,000 to 2,000": a rounded number follows.
+_HEDGE = re.compile(
+    r"(?:~|\b(?:about|around|roughly|approximately|nearly|almost|over|under|more than|less than|"
+    r"between|some))[\s*$~]*(?:[\d.,]+[\s*%]*(?:-|\u2013|to|and)[\s*$]*)?$",
+    re.IGNORECASE,
+)
+_AVERAGE = re.compile(
+    r"\b(?:average|averages|averaging|avg|mean|typical|typically)\b", re.IGNORECASE
+)
+# Columns whose sum means nothing.
+_NOT_ADDITIVE = re.compile(
+    r"(?:^|_)(?:id|year|month|day|avg|average|mean|min|max|rate|share|pct|percent|rank|"
+    r"diff|price|length|duration)(?:_|$)",
+    re.IGNORECASE,
+)
 
 
 def _numbers_in(value) -> list[float]:
@@ -53,16 +79,44 @@ def _decimals(text: str) -> int:
     return len(text.split(".")[1]) if "." in text else 0
 
 
-def _facts(rows: list[dict]) -> list[float]:
-    """What one result states: its values, its row count and its column totals."""
-    known = [n for row in rows for v in row.values() for n in _numbers_in(v)]
-    known.append(float(len(rows)))
-    # Column totals: "1,000 films in all languages" sums a column.
-    for column in rows[0] if rows else []:
-        numbers = [float(r[column]) for r in rows if _is_number(r.get(column))]
+def _columns(rows: list[dict]) -> dict[str, list[float]]:
+    """The numeric columns of a result with their values."""
+    columns = {}
+    for name in rows[0] if rows else []:
+        numbers = [float(r[name]) for r in rows if _is_number(r.get(name))]
         if numbers:
-            known.append(sum(numbers))
+            columns[name] = numbers
+    return columns
+
+
+def _facts(rows: list[dict]) -> list[float]:
+    """What one result states: its values, row count, column totals and range."""
+    known = [n for row in rows[:MAX_ROWS] for v in row.values() for n in _numbers_in(v)]
+    known.append(float(len(rows)))
+    # Column totals: "1,000 films in all languages" sums a column. Totals use every row.
+    for numbers in _columns(rows).values():
+        known += [sum(numbers), max(numbers) - min(numbers)]
     return known
+
+
+def _averages(rows: list[dict]) -> list[float]:
+    return [sum(numbers) / len(numbers) for numbers in _columns(rows).values()]
+
+
+def _shares(rows: list[dict]) -> list[float]:
+    """Each value as a percentage of its column's total ("English is 58.5 % of all films")."""
+    return [
+        100 * n / sum(numbers)
+        for numbers in _columns(rows).values()
+        if sum(numbers)
+        for n in numbers[:MAX_ROWS]
+    ]
+
+
+def _headline_gaps(rows: list[dict]) -> list[float]:
+    """The gaps between the top three values, per column."""
+    tops = [sorted(numbers, reverse=True)[:3] for numbers in _columns(rows).values()]
+    return [a - b for top in tops for i, a in enumerate(top) for b in top[i + 1 :]]
 
 
 def unsupported_numbers(
@@ -71,20 +125,31 @@ def unsupported_numbers(
     """Numbers in the answer that no value in the result (or the question/SQL) supports.
 
     A number is supported if some result value rounds to it at the answer's precision -
-    "5.12" is supported by 5.117369; a percentage also matches a ratio (23% <- 0.23). Small
-    integers (<= 10) are ignored: ordinals, "top 5", "2 stores" are rarely hallucinated.
+    "5.12" is supported by 5.117369; a percentage also matches a ratio (23% <- 0.23) or a
+    share of a column's total. Small integers (<= 10) are ignored: ordinals, "top 5",
+    "2 stores" are rarely hallucinated.
     For small results, the sum or difference of two values counts too: "388 in total" from
     178 and 210 is right arithmetic, and "780.98 more" when the gap is 2,790.98 is not -
     the check verifies the model's maths instead of forbidding it.
+    A round number behind a word like "about" or "over" may be off by a few percent ("over
+    9,000" for 9,020). It is compared with fewer candidates: a loose match against every
+    possible difference would accept almost anything.
 
     `earlier` are the turn's other query results: an answer may quote any of them ("500
     stores" from a count, then the customers per store from a second query).
     """
-    values = [n for row in rows for v in row.values() for n in _numbers_in(v)]
-    known = _facts(rows)
-    for result in earlier:
-        known += _facts(result[:200])
+    results = [rows, *earlier]
+    values = [n for row in rows[:MAX_ROWS] for v in row.values() for n in _numbers_in(v)]
+    known = [n for result in results for n in _facts(result)]
     known += [n for text in also for n in _numbers_in(text)]
+    if _AVERAGE.search(answer):  # otherwise 499.5 would confirm a made-up 500
+        known += [n for result in results for n in _averages(result)]
+    shares = [n for result in results for n in _shares(result)]
+    rough = known + _headline_gaps(rows)
+    # "The other 498 stores" of 500: the rows left after the few the answer names.
+    known += [float(len(rows) - k) for k in range(1, 4) if len(rows) > MAX_NAMED]
+    # Single-row results are often added up: "how many G and how many NC-17 films, together?"
+    values += [n for r in earlier if len(r) == 1 for v in r[0].values() for n in _numbers_in(v)]
     if len(values) <= PAIRWISE_MAX:
         known += [a + b for i, a in enumerate(values) for b in values[i + 1 :]]
         known += [abs(a - b) for i, a in enumerate(values) for b in values[i + 1 :]]
@@ -97,11 +162,107 @@ def unsupported_numbers(
         if value.is_integer() and abs(value) <= 10:
             continue
         d = _decimals(text)
-        is_pct = answer[match.end() : match.end() + 2].strip().startswith(("%", "percent"))
-        candidates = known + ([k * 100 for k in known] if is_pct else [])
-        if not any(round(k, d) == round(value, d) for k in candidates):
-            problems.append(text)
-    return problems
+        is_pct = _PERCENT.match(answer, match.end())
+        extra = [k * 100 for k in known] + shares if is_pct else []
+        if any(round(k, d) == round(value, d) for k in known + extra):
+            continue
+        # "about $25,241" for 25,241.89: cut off instead of rounded. Not worth a review.
+        if d == 0 and abs(value) >= 100 and any(int(k) == value for k in known):
+            continue
+        is_rough = value.is_integer() and value % 10 == 0 and _HEDGE.search(answer[: match.start()])
+        if is_rough and any(abs(k - value) <= ROUGH * value for k in rough + extra):
+            continue
+        problems.append(text)
+    return list(dict.fromkeys(problems))
+
+
+def _show(n: float) -> str:
+    return f"{n:,.0f}" if float(n).is_integer() else f"{n:,.2f}"
+
+
+def computed(results: list[list[dict]], *, short: bool = False) -> str:
+    """The totals the model tends to get wrong, computed here: one line per numeric column.
+
+    `short` is the version for the user: totals only.
+    """
+    lines = []
+    for rows in results:
+        for name, numbers in _columns(rows).items():
+            if len(numbers) < 2 or _NOT_ADDITIVE.search(name):
+                continue
+            line = f"{name} adds up to {_show(sum(numbers))}"
+            if not short:
+                low, high = min(numbers), max(numbers)
+                line += (
+                    f" (average {_show(sum(numbers) / len(numbers))}, highest {_show(high)}, "
+                    f"lowest {_show(low)}, highest minus lowest {_show(high - low)})"
+                )
+            lines.append(line)
+    return "; ".join(list(dict.fromkeys(lines))[: 2 if short else 4])
+
+
+def number_problem(
+    answer: str, results: list[list[dict]], *also: str, source: str = "your query results"
+) -> str | None:
+    """Feedback for the agent about numbers its results don't support, or None.
+
+    `results` are the turn's query results, the latest last. The feedback includes the right
+    totals: told only that "800" is wrong, a model at temperature 0 repeats it.
+    """
+    rows = results[-1] if results else []
+    bad = unsupported_numbers(answer, rows, *also, earlier=results[:-1])
+    if not bad:
+        return None
+    facts = computed(results[::-1])
+    return (
+        f"Your answer states numbers that none of {source} or tool outputs show: "
+        f"{', '.join(bad)}. "
+        + (
+            f"Computed in code from the results: {facts}. Use these values; they need no new query. "
+            if facts
+            else ""
+        )
+        + "Correct these numbers, or leave them out. Don't do arithmetic yourself."
+    )
+
+
+def with_note(answer: str, results: list[list[dict]], *also: str) -> str:
+    """The last line of defence: an answer that is still wrong after the review says so."""
+    rows = results[-1] if results else []
+    bad = unsupported_numbers(answer, rows, *also, earlier=results[:-1])
+    if not bad:
+        return answer
+    facts = computed([rows], short=True)
+    note = f"{NOTE} {', '.join(bad)} could not be confirmed from the query results."
+    return f"{answer}\n\n{note}" + (f" In the last result, {facts}." if facts else "")
+
+
+async def checked_reply(
+    model: BaseChatModel, messages: list, results: list[list[dict]], *also: str
+) -> tuple[str, list[dict]]:
+    """One LLM call whose numbers are checked: one retry on a problem, then a note.
+
+    For workers that write prose from given results (the analyst, the planner's synthesis).
+    Returns the text and the trace entries for "How I got this".
+    """
+    settings = get_settings()
+    response = await model.ainvoke(messages)
+    if settings.reflection == "off":
+        return response.text, []
+    trace = []
+    for _ in range(settings.max_reflections):
+        problem = number_problem(response.text, results, *also, source="the results you were given")
+        if problem is None:
+            return response.text, trace
+        trace.append({"tool": "reflect:checks", "args": {"problem": problem}, "ok": True})
+        response = await model.ainvoke(
+            [
+                *messages,
+                response,
+                HumanMessage(f"{problem} Rewrite the text without mentioning this review."),
+            ]
+        )
+    return with_note(response.text, results, *also), trace
 
 
 def check(
@@ -131,18 +292,7 @@ def check(
             "The query returned only NULL values - usually an aggregate over zero matching "
             "rows. Check the filters and joins."
         )
-    # Only the first rows are scanned (cost); the real row count is passed separately.
-    bad = unsupported_numbers(
-        answer, rows[:200], question, sql or "", str(len(rows)), *seen, earlier=earlier
-    )
-    if bad:
-        return (
-            "Your answer states numbers that none of your query results or tool outputs "
-            f"show: {', '.join(bad)}. "
-            "Only report numbers from the result. If you need a derived number (a share, a "
-            "difference), compute it in SQL with run_sql, don't work it out yourself."
-        )
-    return None
+    return number_problem(answer, [*earlier, rows], question, sql or "", *seen)
 
 
 class Critique(BaseModel):

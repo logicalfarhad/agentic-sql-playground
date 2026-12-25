@@ -26,6 +26,7 @@ so every part is visible here (and no extra dependency).
 """
 
 import json
+import re
 from typing import Annotated, Literal
 
 from langchain.agents import AgentState, create_agent
@@ -45,6 +46,8 @@ from app.agent.context import AgentContext
 from app.agent.graph import build_graph, tool_trace
 from app.agent.graph import new_turn as sql_turn
 from app.agent.llm import get_chat_model, resolve_model_id
+from app.agent.number_check import NumberCheck
+from app.agent.reflection import checked_reply
 from app.agent.tools import _to_json
 from app.agent.toolset import Toolset, local_toolset
 from app.agent.workers import ANALYST_PROMPT, summarize_rows
@@ -136,6 +139,30 @@ def _reply(runtime: ToolRuntime, text: str, **update) -> Command:
     )
 
 
+_DECIMAL = re.compile(r"-?\d+\.\d+")
+
+
+def _with_numbers(rows: list[dict]) -> list[dict]:
+    """Rows read back from a file: Decimals were saved as text ("26505.44")."""
+    return [
+        {k: float(v) if isinstance(v, str) and _DECIMAL.fullmatch(v) else v for k, v in row.items()}
+        for row in rows
+    ]
+
+
+def saved_results(state: dict) -> list[list[dict]]:
+    """Every result the agent may quote: the saved files, then this turn's last result.
+
+    Files outlive the turn (follow-ups reuse them), so an answer without a new query is
+    checked against them too.
+    """
+    results = []
+    for name, content in sorted((state.get("files") or {}).items()):
+        if name.startswith("result_"):
+            results.append(_with_numbers(json.loads(content)["rows"]))
+    return [*results, state["rows"]] if state.get("rows") else results
+
+
 def make_task_tool(sql_graph):
     @tool
     async def task(
@@ -161,16 +188,16 @@ def make_task_tool(sql_graph):
                 )
             rows = json.loads(files[file])["rows"]
             ctx = runtime.context
-            response = await ctx.model.ainvoke(
-                [
-                    SystemMessage(ANALYST_PROMPT),
-                    HumanMessage(
-                        f"Question: {description}\n"
-                        f"Result statistics (computed in code):\n{_to_json(summarize_rows(rows))}"
-                    ),
-                ]
-            )
-            return _reply(runtime, response.text)
+            rows = _with_numbers(rows)
+            stats = _to_json(summarize_rows(rows))
+            messages = [
+                SystemMessage(ANALYST_PROMPT),
+                HumanMessage(
+                    f"Question: {description}\nResult statistics (computed in code):\n{stats}"
+                ),
+            ]
+            text, reviews = await checked_reply(ctx.model, messages, [rows], stats, description)
+            return _reply(runtime, text, trace=reviews)
 
         # Context isolation: the sub-agent sees only the description, not our conversation.
         result = await sql_graph.ainvoke(
@@ -257,6 +284,7 @@ def build_deep_agent(
             RequestModel(),
             TraceTools(),
             TodoListMiddleware(),
+            NumberCheck(saved_results, own_trace=True),
             ModelCallLimitMiddleware(run_limit=MAX_MODEL_CALLS, exit_behavior="end"),
         ],
         state_schema=DeepState,

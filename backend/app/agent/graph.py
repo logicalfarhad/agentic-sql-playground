@@ -28,8 +28,9 @@ Concepts shown here:
     retrieval is more reliable than hoping a small model calls the search tool itself.
   * Reflection (Phase 8): before an answer based on a query leaves the graph, `reflect`
     reviews it (deterministic checks, optionally an LLM critic) and sends problems back to
-    the agent once. With `escalation_model` set, the retry runs on a stronger model: a
-    small model answers most questions, the big one only the ones that failed review.
+    the agent once. Numbers that are still wrong after that go out with a note. With
+    `escalation_model` set, the retry runs on a stronger model: a small model answers most
+    questions, the big one only the ones that failed review.
   * Semantic SQL cache (Phase 8): a question that means the same as a verified example
     (same literals, high similarity) skips the tool loop - `cached_sql` runs the stored
     query through the normal tools (approval gate included) and the model only answers.
@@ -55,7 +56,7 @@ from app.agent.cache import cache_hit
 from app.agent.context import AgentContext
 from app.agent.llm import get_chat_model, resolve_model_id
 from app.agent.memory import EXAMPLES_NS, facts_ns, user_examples_ns
-from app.agent.reflection import check, critique
+from app.agent.reflection import check, critique, with_note
 from app.agent.semantic import load_semantic_layer
 from app.agent.toolset import Toolset, local_toolset
 from app.config import get_settings
@@ -355,8 +356,6 @@ def route_after_agent(state: AgentState) -> Literal["tools", "nudge", "reflect",
     if (
         s.reflection != "off"
         and state.get("rows") is not None  # a query ran this turn: there is something to check
-        and state.get("reflections", 0) < s.max_reflections
-        and within_budget
     ):
         return "reflect"
     return END
@@ -377,7 +376,16 @@ async def reflect(
     args = (question_of(state), state.get("sql"), state.get("rows"), answer)
     count = state.get("reflections", 0) + 1
     # The answer may quote anything the agent read this turn, not only the last result.
-    seen = {"earlier": turn_results(state["messages"]), "seen": turn_tool_text(state["messages"])}
+    results, tool_text = turn_results(state["messages"]), turn_tool_text(state["messages"])
+    if count > s.max_reflections or state.get("llm_calls", 0) >= s.max_agent_steps - 1:
+        # No try left: numbers that are still wrong get a note, so the user knows.
+        rows = [state["rows"]] if state.get("rows") else []
+        text = with_note(answer, [*results, *rows], args[0], args[1] or "", *tool_text)
+        if text == answer:
+            return Command(goto=END)
+        noted = state["messages"][-1].model_copy(update={"content": text})  # same id: replaces
+        return Command(goto=END, update={"messages": [noted]})
+    seen = {"earlier": results, "seen": tool_text}
     problem, source = check(*args, **seen), "checks"
     if problem is None and s.reflection == "critic" and state.get("rows"):
         # A stronger critic catches more of the small model's mistakes than self-review.

@@ -37,7 +37,8 @@ from langgraph.types import Command
 from pydantic import Field
 
 from app.agent.context import AgentContext
-from app.agent.graph import tool_trace, turn_start
+from app.agent.graph import tool_trace, turn_results, turn_start
+from app.agent.number_check import NumberCheck
 from app.agent.toolset import Toolset, local_toolset
 from app.agent.workers import fallback_chart, profile_table, summarize_rows
 
@@ -100,6 +101,16 @@ def summarize_result(runtime: ToolRuntime[AgentContext, SwarmState]) -> str:
     return json.dumps(summarize_rows(rows), default=str)
 
 
+def quotable_results(state: dict) -> list[list[dict]]:
+    """This turn's query results. The analyst may also explain an earlier turn's result."""
+    messages = state["messages"]
+    if results := turn_results(messages):
+        return results
+    turn = messages[turn_start(messages) :]
+    explained = any(isinstance(m, ToolMessage) and m.name == "summarize_result" for m in turn)
+    return [_latest_rows(messages)] if explained else []
+
+
 PROMPTS = {
     "sql_agent": """You are the SQL specialist of a data team for a DVD-rental company \
 (PostgreSQL, Pagila dataset). Explore with list_tables / lookup_glossary / find_values / \
@@ -146,6 +157,7 @@ def build_swarm(
             model,
             tools=tools[name],
             system_prompt=f"{PROMPTS[name]}\nReply in English.",
+            middleware=[NumberCheck(quotable_results)],
             state_schema=SwarmState,
             context_schema=AgentContext,
             name=name,

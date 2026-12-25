@@ -29,7 +29,7 @@ from app.agent.context import AgentContext
 from app.agent.graph import HARNESS, tool_trace
 from app.agent.graph import graph as default_sql_graph
 from app.agent.graph import new_turn as sql_turn
-from app.agent.reflection import unsupported_numbers
+from app.agent.reflection import checked_reply
 from app.agent.tools import DB_ERRORS, _db_error, _schema, _to_json, list_tables
 from app.config import get_settings
 from app.db import run_readonly
@@ -156,26 +156,14 @@ async def analyst(state: dict, runtime: Runtime[AgentContext]) -> dict:
             f"Result statistics (computed in code):\n{stats}"
         ),
     ]
-    response = await ctx.model.ainvoke(messages)
-    trace = state.get("trace", [])
     # Reflection (Phase 8): numbers the statistics don't support are sent back once. Models
     # love to subtract two figures in their head - and get it wrong.
-    bad = unsupported_numbers(response.text, rows[:200], stats, state["question"])
-    if bad and get_settings().reflection != "off":
-        problem = f"These numbers are not in the statistics: {', '.join(bad)}."
-        trace = [*trace, {"tool": "reflect:checks", "args": {"problem": problem}, "ok": True}]
-        response = await ctx.model.ainvoke(
-            [
-                *messages,
-                response,
-                HumanMessage(f"{problem} Rewrite the explanation using only numbers given above."),
-            ]
-        )
+    text, reviews = await checked_reply(ctx.model, messages, [rows], stats, state["question"])
     return {
-        "messages": [AIMessage(response.text, name="analyst")],
-        "analysis": response.text,
-        "answer": response.text,
-        "trace": trace,
+        "messages": [AIMessage(text, name="analyst")],
+        "analysis": text,
+        "answer": text,
+        "trace": [*state.get("trace", []), *reviews],
     }
 
 

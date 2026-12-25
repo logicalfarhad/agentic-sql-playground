@@ -41,6 +41,7 @@ from pydantic import BaseModel, Field
 from app.agent.context import AgentContext
 from app.agent.graph import build_graph, tool_trace
 from app.agent.graph import new_turn as sql_turn
+from app.agent.reflection import NOTE, checked_reply
 from app.agent.toolset import Toolset, local_toolset
 from app.agent.workers import _handoff_messages
 
@@ -175,6 +176,7 @@ async def synthesize(state: PlannerState, runtime: Runtime[AgentContext]) -> dic
     steps = sorted(state["steps"], key=lambda s: s["index"])
     with_rows = [s for s in steps if s["rows"]]
     last = with_rows[-1] if with_rows else steps[-1]
+    reviews = []
     if len(steps) == 1:
         answer = steps[0]["answer"]
     else:
@@ -182,13 +184,17 @@ async def synthesize(state: PlannerState, runtime: Runtime[AgentContext]) -> dic
         findings = "\n".join(
             f"{i + 1}. {s['question']}\n   {s['answer']}" for i, s in enumerate(steps)
         )
-        response = await ctx.model.ainvoke(
-            [
-                SystemMessage(SYNTHESIZE_PROMPT),
-                HumanMessage(f"Question: {state['question']}\n\nFindings:\n{findings}"),
-            ]
+        messages = [
+            SystemMessage(SYNTHESIZE_PROMPT),
+            HumanMessage(f"Question: {state['question']}\n\nFindings:\n{findings}"),
+        ]
+        # A step's answer was checked when it was written, so its numbers may be quoted -
+        # unless it carries a note that they are wrong.
+        read = [t for s in steps for t in (s["question"], s["answer"]) if NOTE not in t]
+        results = [s["rows"] for s in with_rows]
+        answer, reviews = await checked_reply(
+            ctx.model, messages, results, state["question"], *read
         )
-        answer = response.text
     return {
         "messages": [AIMessage(answer, name="planner", additional_kwargs={"sql": last["sql"]})],
         "answer": answer,
@@ -196,7 +202,7 @@ async def synthesize(state: PlannerState, runtime: Runtime[AgentContext]) -> dic
         # the plan, so nothing is hidden.
         "sql": last["sql"],
         "rows": last["rows"],
-        "trace": [t for s in steps for t in s["trace"]],
+        "trace": [*(t for s in steps for t in s["trace"]), *reviews],
     }
 
 

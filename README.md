@@ -406,8 +406,9 @@ finds a problem, the agent gets the problem back as feedback and **one** more tr
 (`MAX_REFLECTIONS`).
 
 ```
-agent --(answer after a query)--> reflect --(problem)--> agent      (one more try)
-                                          \--(ok)-------> END
+agent --(answer after a query)--> reflect --(problem)----------> agent   (one more try)
+                                          \--(ok)---------------> END
+                                          \--(still wrong)------> END     (with a note)
 ```
 
 | `REFLECTION` | Review | Cost |
@@ -417,13 +418,22 @@ agent --(answer after a query)--> reflect --(problem)--> agent      (one more tr
 | `critic` | Checks, then an LLM reviews question + SQL + rows + answer for semantic errors (a filter nobody asked for, a missing one, wrong aggregation, ranking without ORDER BY) | one model call per answer |
 
 The number check is the useful one. A number passes if something the agent read this turn (any
-query result, any tool output) rounds to it, a ratio matches it as a percentage, or (for a small
-last result) it is the sum or difference of two values.
+query result, any tool output) rounds to it, or if it is right arithmetic: a column total or
+average, a share of a total, or (for a small last result) the sum or difference of two values. A
+round number after a word like "about" may be a few percent off ("over 9,000" for 9,020).
 So "388 in total" from 178 and 210 passes, and "Action is $780.98 ahead of Family" fails when the
-real gap is $2,790.98. It verifies the model's arithmetic instead of forbidding it. Both
-hallucinations the Phase 7 judge found ("stores 0 and 3-500", the analyst's wrong difference)
-are now caught in code, before the user sees them. The analyst worker runs the same check on its
-explanation.
+real gap is $2,790.98. It verifies the model's arithmetic instead of forbidding it.
+
+- **The feedback contains the right totals, computed in code.** Told only that "800" is wrong, the
+  model gave the same answer again, five times out of five.
+- **The second answer is checked too.** If a number is still wrong, the answer goes out with a note:
+  "Please check: 1,780 could not be confirmed from the query results."
+- **Every design is covered.** The SQL agent has its `reflect` node. The analyst and the planner's
+  synthesis use `checked_reply`. The deep agent and the swarm run the check as middleware
+  (`number_check.py`).
+
+It checks numbers, not what they are attached to: "the lowest is Family at $23,714.46" passes if
+that is Family's revenue, even when another category is lower.
 
 **Escalation (a model cascade).** With `ESCALATION_MODEL="gemma4 26b (local)"`, a retry after a
 failed review runs on the bigger model, and the critic uses it too. The small, fast model
@@ -515,11 +525,14 @@ case (3.2 points) is noise:
 | SQL agent, reflection `checks`* | 87.1 % | 71.4 % | 3/4 | 32 % | 5.0 | 14.5k | 6.7 / 13.4 s |
 | `checks`, fixed, last result only | 83.9 % | 67.9 % | 3/4 | 23 % | 4.9 | 13.8k | 6.6 / 11.9 s |
 | `checks`, every query of the turn | 87.1 % | 71.4 % | 3/4 | 19 % | 4.8 | 13.3k | 6.9 / 10.9 s |
-| **`checks`, everything read this turn** (current) | 90.3 % | 75.0 % | 3/4 | 16 % | 4.8 | 13.4k | 6.6 / 11.3 s |
+| `checks`, everything read this turn | 90.3 % | 75.0 % | 3/4 | 16 % | 4.8 | 13.4k | 6.6 / 11.3 s |
 | SQL agent, reflection `critic`* | 83.9 % | 67.9 % | 3/4 | 87 % | 6.7 | 18.5k | 10.6 / 17.4 s |
 | Plan-and-execute, first version | 87.1 % | 75.0 % | **4/4** | 6 % | 6.2 | 13.0k | 7.6 / 13.4 s |
-| **Plan-and-execute, steps are questions**† (current) | 93.3 % | 70.4 % | **4/4** | 13 % | 6.2 | 14.1k | 7.5 / 16.6 s |
+| Plan-and-execute, steps are questions† | 93.3 % | 70.4 % | **4/4** | 13 % | 6.2 | 14.1k | 7.5 / 16.6 s |
 | Deep agent (`--design deep`) | **93.5 %** | 78.6 % | 3/4 | 10 % | 6.8 | 17.6k | 9.0 / 17.0 s |
+| **SQL agent, feedback with totals**‡ (current) | 90.0 % | 74.1 % | 3/4 | 17 % | 4.5 | 12.0k | 6.3 / 10.4 s |
+| **Plan-and-execute, feedback with totals**‡ (current) | 93.3 % | 70.4 % | **4/4** | 10 % | 6.1 | 13.5k | 8.0 / 18.3 s |
+| **Deep agent, feedback with totals**‡ (current) | 90.0 % | 81.5 % | 3/4 | 7 % | 6.8 | 17.0k | 9.7 / 21.0 s |
 
 \* Before the number-check fixes described below. EX relaxed is lower than Phase 7's 91.7 % because
 the four new compound questions are scored by `contains`, not by rows. The supervisor's routing
@@ -527,6 +540,10 @@ cases pass in every run, including the Phase 7 failure ("what stands out" → `a
 
 † On the current 30 questions. On those same 30, the first version passed 27 (90.0 %) with 77.8 %
 EX relaxed, and this one 28.
+
+‡ On the current 30 questions, before the two small fixes named below. On those same 30, the
+earlier versions passed 27 (SQL agent), 28 (planner) and 28 (deep agent); these passed 27, 28
+and 27.
 
 What reading the cases showed:
 
@@ -547,8 +564,17 @@ What reading the cases showed:
   and a wrong monthly revenue (26,255.84) fixed before the user saw it. The pass rate can't
   show that, because it scores the rows, not the prose. One more caught number ("about
   $25,241") came back unchanged in the retry: one review is a nudge, not a guarantee. Cost: 0.3 more model calls and 11 % more tokens
-  per question. Remaining false alarms: "about 9,000" for 9,020, and "IDs 3-499" (an id
-  range). So `checks` stays the default.
+  per question. So `checks` stays the default.
+- **Say what is right, not only what is wrong.** "How many films are there in each rating?" was
+  answered with "800 films in total" (it is 1,000). The check caught it every time, but the
+  feedback didn't contain the total, the model repeated 800, and the second answer wasn't
+  checked. With the totals in the feedback, the answers corrected themselves. Replaying 173
+  earlier answers showed which alarms were false (averages, shares, "over 9,000" for 9,020);
+  those now pass. The pass rate doesn't move, because it scores the rows, not the prose.
+- **The evals caught two mistakes in that fix.** The deep agent answered the feedback with a new
+  query for the total, so the table showed one number instead of twelve months. The feedback now
+  says that no new query is needed (3 of 3 reruns pass). And "about $25,241" for 25,241.89, cut
+  off instead of rounded, got a needless note; that passes now.
 - **Self-critique with the same 9B model hurts.** The LLM critic flagged 87 % of answers,
   most often for `LIMIT 5000`, a limit the *harness* appends to every query, not the
   model. It "fixed" three correct answers into wrong ones. One of them: it rejected the correct

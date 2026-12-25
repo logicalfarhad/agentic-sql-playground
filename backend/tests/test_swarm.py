@@ -51,6 +51,24 @@ async def test_sql_agent_hands_off_to_analyst_and_analyst_stays_active(make_mode
     assert second["rows"] == [{"n": 1000}]
 
 
+async def test_swarm_answers_are_checked(make_model):
+    model = make_model(
+        [
+            tool_call("run_sql", {"sql": "SELECT COUNT(*) AS n FROM film"}, "c1"),
+            AIMessage("There are 1,100 films."),
+            AIMessage("There are 1,000 films."),
+            # turn 2: small talk has no result to compare with
+            AIMessage("I can answer 1,234 kinds of questions."),
+        ]
+    )
+    graph = build_swarm(model, checkpointer=InMemorySaver())
+    result = await ask(graph, model, "How many films are there?")
+    assert result["answer"] == "There are 1,000 films."
+    assert [t["tool"] for t in result["trace"]] == ["run_sql", "reflect:checks"]
+    result = await ask(graph, model, "What can you do?")
+    assert result["answer"] == "I can answer 1,234 kinds of questions."
+
+
 async def test_analyst_without_data_gets_an_error_it_can_act_on(make_model):
     model = make_model(
         [

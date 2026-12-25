@@ -177,8 +177,59 @@ async def test_reflection_gives_up_after_max_reflections(make_model):
         ]
     )
     result = await ask(build_graph(), new_turn("How many G films?"), model)
-    assert result["messages"][-1].text == "Still 1,780."
+    # It goes out, but the user is told.
+    assert result["messages"][-1].text.startswith("Still 1,780.\n\nPlease check: 1,780 could not")
     assert result["reflections"] == 1
+    assert sum(m.text.startswith("Still") for m in result["messages"]) == 1  # replaced, not added
+
+
+RATINGS = [
+    {"rating": r, "film_count": n}
+    for r, n in {"G": 178, "PG": 194, "PG-13": 223, "R": 195, "NC-17": 210}.items()
+]
+
+
+def test_feedback_contains_the_right_totals():
+    problem = check("Films per rating?", "SELECT ...", RATINGS, "There are 800 films in total.")
+    assert "show: 800." in problem and "film_count adds up to 1,000" in problem
+    assert "highest 223" in problem and "highest minus lowest 45" in problem
+    # The numbers the feedback offers must pass the next check.
+    fixed = "1,000 films in total, 200 per rating on average, 45 between highest and lowest."
+    assert check("Films per rating?", "SELECT ...", RATINGS, fixed) is None
+
+
+def test_totals_use_every_row_and_skip_ids():
+    rows = [{"customer_id": i, "payments": 2} for i in range(1, 501)]
+    problem = check("q", "SELECT ...", rows, "They made 900 payments.")
+    assert "payments adds up to 1,000" in problem and "customer_id" not in problem
+    assert check("q", "SELECT ...", rows, "They made 1,000 payments.") is None
+
+
+@pytest.mark.parametrize(
+    ("answer", "bad"),
+    [
+        ("English is nearly 60% of all films.", []),  # 58.5 %
+        ("English is 58.5% of all films.", []),
+        ("English is 48.5% of all films.", ["48.5"]),
+        ("The others have between 70-90 films each.", []),  # 72 to 90
+        ("The gap between first and last is about 510 films.", []),  # 513
+        ("There are about 1,100 films.", ["1,100"]),  # 1,000: too far off for "about"
+        ("There are ~1,000 films.", []),
+        ("The average is 166.67 films per language.", []),
+        ("The average is 166 films per language.", []),  # cut off, not rounded
+        ("The average is 168 films per language.", ["168"]),
+    ],
+)
+def test_rounded_numbers_and_shares(answer, bad):
+    counts = {"English": 585, "Mandarin": 90, "German": 87, "Italian": 87, "French": 79}
+    rows = [{"language": k, "films": n} for k, n in {**counts, "Japanese": 72}.items()]
+    assert unsupported_numbers(answer, rows) == bad
+
+
+def test_the_other_rows_can_be_counted():
+    rows = [{"store": f"s{i}", "revenue": None} for i in range(500)]
+    assert unsupported_numbers("The other 498 stores have no revenue.", rows) == []
+    assert unsupported_numbers("The other 480 stores have no revenue.", rows) == ["480"]
 
 
 async def test_reflection_off_lets_the_answer_out(make_model, monkeypatch):
@@ -234,6 +285,21 @@ async def test_analyst_numbers_are_reviewed(make_model):
     result = await ask(graph, supervisor_turn("Which categories earn most, and why?"), model)
     assert result["answer"] == "Sports leads; categories are close together."
     assert any(t["tool"] == "reflect:checks" for t in result["trace"])
+
+
+async def test_analyst_that_stays_wrong_gets_a_note(make_model):
+    model = make_model(
+        [
+            tool_call("run_sql", {"sql": CATEGORY_REVENUE}, "c1"),
+            AIMessage("Sports earns the most."),
+            AIMessage("Sports is 99,999.99 ahead."),
+            AIMessage("Sports is 88,888.88 ahead."),
+            route("FINISH"),
+        ]
+    )
+    graph = build_supervisor(InMemorySaver(), InMemoryStore())
+    result = await ask(graph, supervisor_turn("Which categories earn most, and why?"), model)
+    assert "Please check: 88,888.88 could not be confirmed" in result["answer"]
 
 
 # --- plan-and-execute ---------------------------------------------------------------------
@@ -389,6 +455,47 @@ async def test_deep_agent_files_survive_the_turn_but_per_turn_fields_reset(make_
     result = await ask(graph, deep_turn("And now?"), second)
     assert "result_1.json" in result["files"]
     assert result["rows"] is None and result["trace"][0]["ok"] is False  # missing file
+
+
+async def test_deep_agent_answer_is_checked(make_model):
+    ask_analyst = tool_call("task", {"description": "Revenue?", "subagent": "sql_analyst"}, "1")
+    run = tool_call("run_sql", {"sql": CATEGORY_REVENUE}, "s1")
+    wrong = "The top category earns 77,777 more than the last."
+
+    graph = build_deep_agent(InMemorySaver())
+    model = make_model(
+        [ask_analyst, run, AIMessage("Done."), AIMessage(wrong), AIMessage("They are close.")]
+    )
+    result = await ask(graph, deep_turn("Revenue per category?"), model)
+    assert result["messages"][-1].text == "They are close."
+    assert [t["tool"] for t in result["trace"]] == ["task:sql_analyst", "run_sql", "reflect:checks"]
+    assert "adds up to" in result["trace"][-1]["args"]["problem"]
+
+    model = make_model([ask_analyst, run, AIMessage("Done."), AIMessage(wrong), AIMessage(wrong)])
+    result = await ask(graph, deep_turn("Revenue per category?"), model, "t2")
+    assert "Please check: 77,777 could not be confirmed" in result["messages"][-1].text
+
+
+async def test_planner_synthesis_is_checked():
+    g, pg = "How many films are rated G?", "How many films are rated PG?"
+    model = PerQuestion(
+        messages=iter([]),
+        scripts={
+            "G and PG together?": [
+                AIMessage(json.dumps({"steps": [g, pg]})),
+                AIMessage("178 and 194, so 400 in total."),
+                AIMessage("178 and 194, so 372 in total."),
+            ],
+            g: [tool_call("run_sql", {"sql": COUNT_G}, "a"), AIMessage("178.")],
+            pg: [
+                tool_call("run_sql", {"sql": COUNT_G.replace("'G'", "'PG'")}, "b"),
+                AIMessage("194."),
+            ],
+        },
+    )
+    result = await ask(build_planner(InMemorySaver()), planner_turn("G and PG together?"), model)
+    assert result["answer"] == "178 and 194, so 372 in total."
+    assert result["trace"][-1]["tool"] == "reflect:checks"
 
 
 # --- caching ------------------------------------------------------------------------------
