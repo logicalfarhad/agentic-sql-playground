@@ -61,21 +61,18 @@ what stands out?" -> sql_agent, then analyst (explaining is the analyst's job, n
 Rules: never call the same specialist twice in one turn. FINISH as soon as the question is \
 answered; don't add specialists the question doesn't need."""
 
-# Words that make a specialist's job explicit (English and German). Deliberately narrow: a
+# Words that make a specialist's job explicit. Deliberately narrow: a
 # rule that fires wrongly is worse than asking the LLM.
 INTENTS = {
     "viz": re.compile(
-        r"\b(chart|plot|graph|visuali[sz]e|visuali[sz]ation|diagram|diagramm|grafik|zeichne)",
+        r"\b(chart|plot|graph|visuali[sz]e|visuali[sz]ation|diagram)",
         re.IGNORECASE,
     ),
     "analyst": re.compile(
-        r"\b(why|explain|stands? out|insights?|interpret|takeaways?|recommend|what does .+ mean"
-        r"|warum|erkl[äa]r|auff[äa]llig|bedeutet|empfehl)",
+        r"\b(why|explain|stands? out|insights?|interpret|takeaways?|recommend|what does .+ mean)",
         re.IGNORECASE,
     ),
-    "profiler": re.compile(
-        r"\b(profile|profiling|data[- ]quality|datenqualit[äa]t)", re.IGNORECASE
-    ),
+    "profiler": re.compile(r"\b(profile|profiling|data[- ]quality)", re.IGNORECASE),
 }
 
 

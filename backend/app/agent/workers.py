@@ -26,7 +26,7 @@ from langgraph.types import interrupt
 from pydantic import BaseModel, Field
 
 from app.agent.context import AgentContext
-from app.agent.graph import HARNESS, LANGUAGES, tool_trace
+from app.agent.graph import HARNESS, tool_trace
 from app.agent.graph import graph as default_sql_graph
 from app.agent.graph import new_turn as sql_turn
 from app.agent.reflection import unsupported_numbers
@@ -141,16 +141,15 @@ def summarize_rows(rows: list[dict], max_rows: int = 30) -> dict:
 ANALYST_PROMPT = """You are a business analyst. Explain what the query result means for the \
 user's question: the main finding, notable outliers or trends, and one sensible next question.
 Use ONLY numbers that appear in the statistics or rows below - never compute new ones.
-Write 3-6 sentences, no tables, no SQL. Reply in {language}."""
+Write 3-6 sentences, no tables, no SQL. Reply in English."""
 
 
 async def analyst(state: dict, runtime: Runtime[AgentContext]) -> dict:
     ctx = runtime.context
-    language = LANGUAGES.get(ctx.locale.split("-")[0], "English")
     rows = state.get("rows") or []
     stats = _to_json(summarize_rows(rows))
     messages = [
-        SystemMessage(ANALYST_PROMPT.format(language=language)),
+        SystemMessage(ANALYST_PROMPT),
         HumanMessage(
             f"Question: {state['question']}\n"
             f"Answer so far: {state.get('answer', '')}\n"
@@ -379,7 +378,7 @@ def profile_table(
 PROFILER_PROMPT = """You are a data-quality profiler. Use list_tables if you need to find the \
 right table, then profile_table on the table(s) the user asked about. Report the row count, \
 columns with missing values, suspicious values (odd min/max, low distinct counts) and what \
-they could mean. Be concise. Reply in {language}."""
+they could mean. Be concise. Reply in English."""
 
 
 def make_profiler(list_tables_tool):
@@ -388,12 +387,11 @@ def make_profiler(list_tables_tool):
 
     async def profiler(state: dict, runtime: Runtime[AgentContext]) -> dict:
         ctx = runtime.context
-        language = LANGUAGES.get(ctx.locale.split("-")[0], "English")
         # The prebuilt agent: one line instead of the hand-built graph in graph.py.
         agent = create_agent(
             ctx.model,
             tools=[list_tables_tool, profile_table],
-            system_prompt=PROFILER_PROMPT.format(language=language),
+            system_prompt=PROFILER_PROMPT,
         )
         result = await agent.ainvoke({"messages": [HumanMessage(state["question"])]})
         profiles = [

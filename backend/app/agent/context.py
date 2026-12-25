@@ -12,6 +12,5 @@ class AgentContext:
     """
 
     model: BaseChatModel
-    locale: str = "en"
     user_id: str = "anonymous"
     review_sql: bool = False  # pause for approval before *every* query, not only costly ones

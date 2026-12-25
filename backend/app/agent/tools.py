@@ -374,11 +374,10 @@ def find_values(
 
     Fuzzy-matches against countries, cities, categories, languages, film titles and actor
     names. Use it before filtering on such a value so your WHERE clause uses the exact
-    stored spelling. Translate non-English place names to English first (Deutschland ->
-    Germany).
+    stored spelling.
     """
     # Value linking: lexical (trigram) matching handles typos and casing. It does NOT know
-    # that "Deutschland" means "Germany" - semantic matching would need embeddings.
+    # that "Holland" means "Netherlands" - semantic matching would need embeddings.
     linkable = load_semantic_layer()["linkable_columns"]
     if not linkable:
         return (

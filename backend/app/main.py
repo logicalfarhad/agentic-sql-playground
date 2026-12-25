@@ -148,7 +148,6 @@ TURN_INPUT = {"supervisor": new_turn, "planner": planner.new_turn, "deep": deep.
 
 class ChatRequest(BaseModel):
     query: str
-    locale: Literal["en", "de"] | str = "en"
     model: str | None = None  # a label from GET /models; default from settings
     # Same thread_id = same conversation (short-term memory). Omit to start a new one.
     thread_id: str | None = None
@@ -169,7 +168,6 @@ class ResumeRequest(BaseModel):
     thread_id: str
     interrupt_id: str
     value: dict | str  # e.g. {"action": "approve"}, {"action": "edit", "sql": ...}, "by revenue"
-    locale: Literal["en", "de"] | str = "en"
     model: str | None = None
     user_id: UserId = "anonymous"
     mode: Mode = "supervisor"
@@ -210,7 +208,7 @@ def _jsonable(value):
     return float(value) if isinstance(value, Decimal) else value
 
 
-async def _graph_for(mode: Mode, request: Request, model, locale: str):
+async def _graph_for(mode: Mode, request: Request, model):
     """The compiled graph for a design, plus the checkpointer key for a thread.
 
     Both designs share the checkpointer and store, but keep their threads apart: their
@@ -223,7 +221,6 @@ async def _graph_for(mode: Mode, request: Request, model, locale: str):
         return request.app.state.graphs[mode], lambda thread_id: f"{mode}-{thread_id}"
     swarm = build_swarm(
         model,
-        locale,
         checkpointer=supervisor_graph.checkpointer,
         store=supervisor_graph.store,
         toolset=_toolset(request.app),
@@ -250,9 +247,7 @@ def _model_for(label: str | None):
 async def _run(graph_input, *, req, label, model, graph, config, thread_id) -> ChatResponse:
     """Run (or resume) a turn and shape the outcome - an answer, or a pending interrupt."""
     s = get_settings()
-    context = AgentContext(
-        model=model, locale=req.locale, user_id=req.user_id, review_sql=req.review_sql
-    )
+    context = AgentContext(model=model, user_id=req.user_id, review_sql=req.review_sql)
     try:
         result = await graph.ainvoke(
             graph_input,
@@ -316,7 +311,7 @@ def _plan(mode: Mode, result: dict) -> list[dict] | None:
 async def chat(req: ChatRequest, request: Request) -> ChatResponse:
     """Run one turn: the supervisor delegates to specialist agents in a conversation thread."""
     label, model = _model_for(req.model)
-    graph, thread_key = await _graph_for(req.mode, request, model, req.locale)
+    graph, thread_key = await _graph_for(req.mode, request, model)
     thread_id = req.thread_id or str(uuid.uuid4())
     config = {
         "configurable": {"thread_id": thread_key(thread_id)},
@@ -345,7 +340,7 @@ async def chat(req: ChatRequest, request: Request) -> ChatResponse:
 async def resume(req: ResumeRequest, request: Request) -> ChatResponse:
     """Continue a paused turn with the user's answer to its interrupt."""
     label, model = _model_for(req.model)
-    graph, thread_key = await _graph_for(req.mode, request, model, req.locale)
+    graph, thread_key = await _graph_for(req.mode, request, model)
     config = {"configurable": {"thread_id": thread_key(req.thread_id)}}
     state = await graph.aget_state(config)
     pending = {i.id for task in state.tasks for i in task.interrupts}
@@ -373,7 +368,7 @@ async def history(thread_id: str, request: Request, mode: Mode = "supervisor") -
     model = None
     if mode == "swarm":  # the swarm graph is compiled with a model, but won't call it here
         _, model = _model_for(None)
-    graph, thread_key = await _graph_for(mode, request, model, "en")
+    graph, thread_key = await _graph_for(mode, request, model)
     turns = []
     async for snap in graph.aget_state_history(
         {"configurable": {"thread_id": thread_key(thread_id)}}
@@ -416,7 +411,7 @@ async def feedback(req: FeedbackRequest, request: Request) -> dict:
             model = get_chat_model(resolve_model_id(req.model))
         except Exception as e:
             raise HTTPException(503, f"Model not available: {e}") from e
-    graph, thread_key = await _graph_for(req.mode, request, model, "en")
+    graph, thread_key = await _graph_for(req.mode, request, model)
     # Load the state as it was right after the rated answer - not the thread's latest turn.
     configurable = {"thread_id": thread_key(req.thread_id)}
     if req.checkpoint_id:

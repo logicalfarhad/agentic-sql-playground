@@ -54,13 +54,13 @@
   tags: [value-linking, join]
 
 - id: customers-germany
-  question: How many customers live in Deutschland?
+  question: How many customers live in Germany?
   gold_sql: >
     SELECT COUNT(*) FROM customer cu JOIN address a USING (address_id) JOIN city USING (city_id)
     JOIN country co USING (country_id) WHERE co.country = 'Germany'
   expect:
     tools_include: [find_values]
-  tags: [value-linking, join, multilingual]
+  tags: [value-linking, join]
 
 - id: top-country
   question: Which three countries have the most customers?
@@ -162,13 +162,6 @@
   question: How many customers does each store have?
   gold_sql: SELECT store_id, COUNT(*) FROM customer GROUP BY store_id
   tags: [group-by]
-
-- id: german-action
-  question: Wie viele Filme gibt es in der Kategorie Action?
-  gold_sql: >
-    SELECT COUNT(*) FROM film_category fc JOIN category c USING (category_id)
-    WHERE c.name = 'Action'
-  tags: [multilingual, join]
 
 - id: small-talk
   question: Hi! What kind of questions can you answer?

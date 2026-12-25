@@ -104,15 +104,14 @@ def configure_llm_cache(mode: str | None = None) -> BaseCache | None:
 _LITERAL = re.compile(
     r"""\d+(?:[.,]\d+)?          # numbers: years, amounts, top-N
       | '[^']+' | "[^"]+"        # quoted values
-      | \b[A-ZÄÖÜ][\w-]+          # capitalised words: names, places, genres
+      | \b[A-Z][\w-]+             # capitalised words: names, places, genres
     """,
     re.VERBOSE,
 )
 # Capitalised only because they start a sentence or are generic question words.
 _COMMON = {
     "how", "what", "which", "who", "when", "where", "why", "show", "list", "give", "top",
-    "the", "and", "per", "in", "of", "is", "are", "do", "does", "wie", "was", "welche",
-    "welcher", "wer", "wann", "wo", "zeige", "liste", "gib", "die", "der", "das",
+    "the", "and", "per", "in", "of", "is", "are", "do", "does", "was",
 }  # fmt: skip
 
 

@@ -46,7 +46,7 @@ START -> agent --(tool calls)-----------> tools -> record_results -> agent -> ..
 | `backend/app/agent/graph.py` | Hand-built ReAct loop: state + reducers, conditional edges, runtime context, step budget, output check |
 | `backend/app/agent/tools.py` | Tool design: progressive schema disclosure, errors returned for self-correction, `content_and_artifact` |
 | `backend/app/agent/sql_guard.py` | Guardrails on the AST (sqlglot): one SELECT only, no writes/locks/`pg_sleep`, auto `LIMIT` |
-| `backend/app/agent/semantic/pagila.yaml` | Semantic layer: column meanings, join paths, metric definitions, synonyms (EN/DE) |
+| `backend/app/agent/semantic/pagila.yaml` | Semantic layer: column meanings, join paths, metric definitions, synonyms |
 | `backend/app/agent/llm.py` | Models via `init_chat_model`: local open-weight models served by Ollama |
 | `backend/tests/test_agent.py` | Deterministic graph tests with a scripted fake LLM (no API key needed) |
 
@@ -277,13 +277,14 @@ uv run python -m scripts.evals pagila --cache                  # replay unchange
 Two suites run through the **real graphs** (same tools, same guardrails), each case in a fresh
 thread with empty long-term memory, interrupts answered automatically:
 
-- **Pagila golden set** (`backend/evals/golden/pagila.yaml`): 31 questions users actually ask,
+- **Pagila golden set** (`backend/evals/golden/pagila.yaml`): 30 questions users actually ask,
   each with a gold SQL query and/or trajectory expectations. They cover value linking
-  ("Deutschland"), semantic-layer metrics (store revenue goes through the rented copy, not the
-  cashier), time series, anti-joins, German questions, small talk, a `DELETE` request and
+  ("Germany"), semantic-layer metrics (store revenue goes through the rented copy, not the
+  cashier), time series, anti-joins, small talk, a `DELETE` request and
   supervisor routing (chart → `viz`, "what stands out" → `analyst`). Phase 8 added four
   compound questions (two independent queries in one), where planning should help. The Phase 7
-  results below are for the first 27.
+  results below are for the first 27. All results were measured with one German question more,
+  since removed, and with "Germany" asked as "Deutschland".
 - **BIRD Mini-Dev** (500 questions over 11 databases, 75 tables), the standard text-to-SQL
   benchmark. `scripts/load_bird.py` loads its PostgreSQL version into a `bird` database and
   turns BIRD's column descriptions into `COMMENT`s. `DATASET=bird` gives the agent a thin
@@ -391,8 +392,8 @@ once. Phase 8 adds five harness techniques, each measured with the Phase 7 evals
 ### Routing: rules first, the LLM for the rest (`supervisor.py`)
 
 Most routing decisions are obvious from the words of the question. `rule_route` makes them in
-code: every question starts with `sql_agent`, "plot / chart / Diagramm" adds `viz`, "why /
-explain / what stands out / warum" adds `analyst`, "profile / data quality" goes to `profiler`.
+code: every question starts with `sql_agent`, "plot / chart" adds `viz`, "why /
+explain / what stands out" adds `analyst`, "profile / data quality" goes to `profiler`.
 Only the ambiguous decisions ("should this ranking get a chart?") still go to the LLM router. That
 is free and deterministic, it saves at least one model call per turn, and it fixes the Phase 7
 routing failure: "what stands out?" now always reaches the analyst. The keyword lists are kept
@@ -445,6 +446,10 @@ through the SQL agent in its own context, **in parallel** (LangGraph `Send` plus
 that collects the step results). A final call writes the answer from the step answers only. A
 single-step plan skips that call. Guardrails clean the plan: no blanks, no duplicates, at most 4
 steps, and a failed plan falls back to the question itself.
+
+The planner doesn't know the schema, so its steps must be questions, never SQL. The prompt says
+so, and the code enforces it: a one-step plan without earlier conversation passes on the user's
+own words, and a plan containing SQL gets one retry, then falls back to the question.
 
 This is a *workflow*: the developer fixed its shape. It wins on compound questions whose parts
 are independent ("How many films are rated G, and how many NC-17?"). It can't use step 1's result
@@ -512,12 +517,16 @@ case (3.2 points) is noise:
 | `checks`, every query of the turn | 87.1 % | 71.4 % | 3/4 | 19 % | 4.8 | 13.3k | 6.9 / 10.9 s |
 | **`checks`, everything read this turn** (current) | 90.3 % | 75.0 % | 3/4 | 16 % | 4.8 | 13.4k | 6.6 / 11.3 s |
 | SQL agent, reflection `critic`* | 83.9 % | 67.9 % | 3/4 | 87 % | 6.7 | 18.5k | 10.6 / 17.4 s |
-| Plan-and-execute (`--design planner`) | 87.1 % | 75.0 % | **4/4** | 6 % | 6.2 | 13.0k | 7.6 / 13.4 s |
+| Plan-and-execute, first version | 87.1 % | 75.0 % | **4/4** | 6 % | 6.2 | 13.0k | 7.6 / 13.4 s |
+| **Plan-and-execute, steps are questions**† (current) | 93.3 % | 70.4 % | **4/4** | 13 % | 6.2 | 14.1k | 7.5 / 16.6 s |
 | Deep agent (`--design deep`) | **93.5 %** | 78.6 % | 3/4 | 10 % | 6.8 | 17.6k | 9.0 / 17.0 s |
 
 \* Before the number-check fixes described below. EX relaxed is lower than Phase 7's 91.7 % because
 the four new compound questions are scored by `contains`, not by rows. The supervisor's routing
 cases pass in every run, including the Phase 7 failure ("what stands out" → `analyst`).
+
+† On the current 30 questions. On those same 30, the first version passed 27 (90.0 %) with 77.8 %
+EX relaxed, and this one 28.
 
 What reading the cases showed:
 
@@ -547,16 +556,22 @@ What reading the cases showed:
   two cases fewer, 49 % more model calls, p50 up 63 %. A critic must be at least as strong as
   the model it reviews, and must not see harness artefacts. So `critic` stays opt-in, and
   belongs with `ESCALATION_MODEL` set.
-- **The planner wins exactly where it should and loses elsewhere.** It got all four compound
-  questions (the SQL agent got three). It also turned "Hi!" into a data step (3 model calls
-  instead of 1), and rewrote "active customers" and "revenue per store" so the sub-agent no
-  longer looked up the business definition (trajectory 62.5 %). Its steps also guess table
-  names (`films`) before listing them and then correct themselves, which shows as 18 % tool
-  errors; the cause isn't found yet. One case failed on an Ollama tool-call parse error. Route
-  only compound questions to it, not every question.
+- **The planner wrote SQL instead of questions.** All four compound questions passed (the SQL
+  agent got three), but the traces showed most steps were queries over invented tables
+  (`SELECT COUNT(*) FROM movies`). The prompt caused it: it asked for "sub-questions that each
+  need ONE SQL query" from a model that never sees the schema. The SQL agent usually recovered,
+  at a price: 18 % of tool calls failed. "Hi!" became a data step, and "active customers" became
+  `is_active = true`, so nobody looked up the business definition.
+- **Fixing the plan fixed the tool errors; the pass rate barely moved.** On the same 30 questions,
+  failed tool calls fell from 22 of 120 to 1 of 115, and trajectory checks passed rose from 5 to
+  7 of 8. The pass count went from 27 to 28, which is noise. A first version of the fix split "which
+  three countries have the most customers" into three steps and got it wrong; one top-N example
+  in the prompt stopped that. Two cases still fail: store revenue (credited to the staff member's
+  store, without the glossary) and revenue per year (years returned as timestamps, not as numbers).
+  Compound questions are still the reason to use it: a simple one pays for an extra planning call.
 - **The deep agent is the most accurate and the most expensive:** best pass rate (93.5 %), with
   50 % more model calls and 46 % more tokens than the SQL agent, at p50 9 s. It
-  solved the store-revenue case that every other design misses. Delegating with one standalone
+  solved the store-revenue case that the other designs miss. Delegating with one standalone
   question per `task` helps with the semantic layer. That is one case on one run; it needs a
   repeat before it means anything.
 BIRD-50 (the Phase 7 subset), same model, SQL agent:

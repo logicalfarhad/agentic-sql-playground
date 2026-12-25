@@ -42,7 +42,7 @@ from langgraph.store.base import BaseStore
 from langgraph.types import Command
 
 from app.agent.context import AgentContext
-from app.agent.graph import LANGUAGES, build_graph, tool_trace
+from app.agent.graph import build_graph, tool_trace
 from app.agent.graph import new_turn as sql_turn
 from app.agent.llm import get_chat_model, resolve_model_id
 from app.agent.tools import _to_json
@@ -90,7 +90,7 @@ class DeepState(AgentState):
 
 
 class RequestModel(AgentMiddleware):
-    """Use the model the user picked for this request, and reply in their language.
+    """Use the model the user picked for this request.
 
     `create_agent` binds a model when the graph is built; the API compiles the graph once
     and passes the request's model in the runtime context. `wrap_model_call` is the
@@ -99,8 +99,7 @@ class RequestModel(AgentMiddleware):
 
     async def awrap_model_call(self, request: ModelRequest, handler):
         ctx: AgentContext = request.runtime.context
-        language = LANGUAGES.get(ctx.locale.split("-")[0], "English")
-        system = f"{request.system_message.text}\n\nReply in {language}."
+        system = f"{request.system_message.text}\n\nReply in English."
         return await handler(
             request.override(model=ctx.model, system_message=SystemMessage(system))
         )
@@ -162,10 +161,9 @@ def make_task_tool(sql_graph):
                 )
             rows = json.loads(files[file])["rows"]
             ctx = runtime.context
-            language = LANGUAGES.get(ctx.locale.split("-")[0], "English")
             response = await ctx.model.ainvoke(
                 [
-                    SystemMessage(ANALYST_PROMPT.format(language=language)),
+                    SystemMessage(ANALYST_PROMPT),
                     HumanMessage(
                         f"Question: {description}\n"
                         f"Result statistics (computed in code):\n{_to_json(summarize_rows(rows))}"

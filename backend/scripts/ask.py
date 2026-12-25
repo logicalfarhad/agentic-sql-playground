@@ -18,10 +18,9 @@ async def main() -> None:
     p = argparse.ArgumentParser()
     p.add_argument("question")
     p.add_argument("--model", default=get_settings().default_model)
-    p.add_argument("--locale", default="en")
     args = p.parse_args()
 
-    ctx = AgentContext(model=get_chat_model(resolve_model_id(args.model)), locale=args.locale)
+    ctx = AgentContext(model=get_chat_model(resolve_model_id(args.model)))
     start = time.perf_counter()
     # stream_mode="updates" yields one dict per node execution - a live view of the loop.
     async for update in graph.astream(

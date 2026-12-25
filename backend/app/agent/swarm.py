@@ -37,7 +37,7 @@ from langgraph.types import Command
 from pydantic import Field
 
 from app.agent.context import AgentContext
-from app.agent.graph import LANGUAGES, tool_trace, turn_start
+from app.agent.graph import tool_trace, turn_start
 from app.agent.toolset import Toolset, local_toolset
 from app.agent.workers import fallback_chart, profile_table, summarize_rows
 
@@ -134,20 +134,18 @@ def agent_tools(toolset: Toolset) -> dict[str, list]:
 
 def build_swarm(
     model: BaseChatModel,
-    locale: str = "en",
     checkpointer: BaseCheckpointSaver | None = None,
     store: BaseStore | None = None,
     toolset: Toolset | None = None,
 ):
     """Compiled per request: prebuilt agents bind the chat model when they are created."""
     tools = agent_tools(toolset or local_toolset())
-    language = LANGUAGES.get(locale.split("-")[0], "English")
     builder = StateGraph(SwarmState, context_schema=AgentContext)
     for name in AGENTS:
         agent = create_agent(
             model,
             tools=tools[name],
-            system_prompt=f"{PROMPTS[name]}\nReply in {language}.",
+            system_prompt=f"{PROMPTS[name]}\nReply in English.",
             state_schema=SwarmState,
             context_schema=AgentContext,
             name=name,

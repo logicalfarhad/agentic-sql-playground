@@ -23,8 +23,11 @@ Trade-offs worth knowing (the interview part):
     deep agent (app/agent/deep.py), which plans with a todo tool and decides as it goes.
   * a bad plan (one sub-question too many, or a step that isn't standalone) costs a whole
     agent run; the guardrails below cap and clean the plan.
+  * the planner doesn't know the schema, so a step must be a question, not SQL. Telling it
+    that each step is "one SQL query" made a 9B model write the query, over invented tables.
 """
 
+import re
 from typing import Annotated, TypedDict
 
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
@@ -36,29 +39,42 @@ from langgraph.types import Send
 from pydantic import BaseModel, Field
 
 from app.agent.context import AgentContext
-from app.agent.graph import LANGUAGES, build_graph, tool_trace
+from app.agent.graph import build_graph, tool_trace
 from app.agent.graph import new_turn as sql_turn
 from app.agent.toolset import Toolset, local_toolset
 from app.agent.workers import _handoff_messages
 
 MAX_STEPS = 4
 
-PLANNER_PROMPT = """You plan how to answer a question about a database. Split it into the \
-smallest set of independent sub-questions that each need ONE SQL query. Each sub-question \
-must be standalone: name the year, the store, the metric - never "it" or "the previous \
-result". If one query can answer the whole question (a single ranking, a GROUP BY \
-comparison, a count), return exactly one step: the question itself, made standalone.
-Use the conversation for follow-ups. At most {max_steps} steps."""
+PLANNER_PROMPT = """You split a user's question into sub-questions for a data analyst. The \
+analyst knows the database; you don't. So write plain-language questions, never SQL, and \
+never name tables or columns.
+
+- Most questions need no splitting: return exactly one step, the question in the user's own \
+words. A ranking or top-N list, a comparison between groups, or a count is ONE step.
+- Split only when the question asks for separate facts, one step per fact, at most {max_steps}.
+- Each step must be understandable alone: repeat the year, the store, the metric - never \
+"it" or "the previous result". For a follow-up, fill in what the conversation leaves out.
+- Keep the user's business terms ("active customers", "revenue") exactly as written.
+
+Examples:
+"Name the four staff members with the most rentals"
+-> ["Name the four staff members with the most rentals"]  (one ranked list, not four steps)
+"Which city has the most customers, and which employee handled the most rentals?"
+-> ["Which city has the most customers?", "Which employee handled the most rentals?"]"""
+
+SQL_FEEDBACK = """Those steps are SQL. Write each step as a plain-language question instead, \
+without table or column names."""
 
 SYNTHESIZE_PROMPT = """Answer the user's question from the findings below. Each finding was \
 computed with SQL. Use only numbers that appear in the findings - never compute new ones. \
-2-5 sentences, no SQL. Reply in {language}."""
+2-5 sentences, no SQL. Reply in English."""
 
 
 class Plan(BaseModel):
     """Sub-questions that together answer the user's question."""
 
-    steps: list[str] = Field(description="1-4 standalone sub-questions, one SQL query each")
+    steps: list[str] = Field(description="1-4 standalone questions in plain language, never SQL")
 
 
 def collect_steps(old: list[dict] | None, new: list[dict] | None) -> list[dict]:
@@ -84,6 +100,18 @@ class StepInput(TypedDict):
     step: str
 
 
+# A step that is a query, not a question. The planner doesn't know the schema, so its SQL uses
+# invented tables ("movies", "orders") and sends the SQL agent down the wrong path.
+_SQL_STEP = re.compile(
+    r"^\W*(?:sql\s+)?(select\b.+\bfrom\b|with\b.+\bas\s*\(|insert\s+into\b|delete\s+from\b|update\b.+\bset\b)",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def is_sql(step: str) -> bool:
+    return bool(_SQL_STEP.match(step))
+
+
 def clean_plan(steps: list[str], question: str) -> list[str]:
     """Guardrails on the LLM's plan: no blanks, no duplicates, at most MAX_STEPS."""
     seen, out = set(), []
@@ -96,16 +124,24 @@ def clean_plan(steps: list[str], question: str) -> list[str]:
 
 
 async def plan(state: PlannerState, runtime: Runtime[AgentContext]) -> dict:
-    history = _handoff_messages(state["messages"], state["question"])
-    try:
-        planner = runtime.context.model.with_structured_output(Plan)
-        out = await planner.ainvoke(
-            [SystemMessage(PLANNER_PROMPT.format(max_steps=MAX_STEPS)), *history]
-        )
-        steps = out.steps if out else []
-    except Exception:  # noqa: BLE001 - no plan = the question is the plan
-        steps = []
-    return {"plan": clean_plan(steps, state["question"])}
+    question = state["question"]
+    history = _handoff_messages(state["messages"], question)
+    planner = runtime.context.model.with_structured_output(Plan)
+    messages = [SystemMessage(PLANNER_PROMPT.format(max_steps=MAX_STEPS)), *history]
+    for _ in range(2):  # the plan, and one retry if it came back as SQL
+        try:
+            out = await planner.ainvoke(messages)
+        except Exception:  # noqa: BLE001 - no plan = the question is the plan
+            break
+        steps = clean_plan(out.steps if out else [], question)
+        if len(steps) == 1 and len(history) == 1:
+            # Nothing to split and no conversation to resolve: a rewrite could only lose
+            # something (a business term, the small talk), so the user's own words go on.
+            break
+        if not any(is_sql(s) for s in steps):
+            return {"plan": steps}
+        messages.append(HumanMessage(SQL_FEEDBACK))
+    return {"plan": [question]}
 
 
 def fan_out(state: PlannerState) -> list[Send]:
@@ -143,13 +179,12 @@ async def synthesize(state: PlannerState, runtime: Runtime[AgentContext]) -> dic
         answer = steps[0]["answer"]
     else:
         ctx = runtime.context
-        language = LANGUAGES.get(ctx.locale.split("-")[0], "English")
         findings = "\n".join(
             f"{i + 1}. {s['question']}\n   {s['answer']}" for i, s in enumerate(steps)
         )
         response = await ctx.model.ainvoke(
             [
-                SystemMessage(SYNTHESIZE_PROMPT.format(language=language)),
+                SystemMessage(SYNTHESIZE_PROMPT),
                 HumanMessage(f"Question: {state['question']}\n\nFindings:\n{findings}"),
             ]
         )

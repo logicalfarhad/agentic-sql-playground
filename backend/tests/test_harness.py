@@ -17,7 +17,7 @@ from app.agent.deep import build_deep_agent
 from app.agent.deep import new_turn as deep_turn
 from app.agent.graph import build_graph, new_turn
 from app.agent.memory import EXAMPLES_NS
-from app.agent.planner import build_planner, clean_plan, plan_view
+from app.agent.planner import build_planner, clean_plan, is_sql, plan_view
 from app.agent.planner import new_turn as planner_turn
 from app.agent.reflection import check, unsupported_numbers
 from app.agent.supervisor import build_supervisor, intents, rule_route
@@ -49,7 +49,7 @@ async def ask(graph, turn, model, thread="t1"):
     [
         ("Plot the number of films per rating", {"viz"}),
         ("Which categories earn most, and what stands out?", {"analyst"}),
-        ("Zeige ein Diagramm und erkläre den Trend", {"viz", "analyst"}),
+        ("Draw a diagram and explain the trend", {"viz", "analyst"}),
         ("Profile the customer table", {"profiler"}),
         ("How many films are rated G?", set()),
     ],
@@ -242,6 +242,51 @@ async def test_analyst_numbers_are_reviewed(make_model):
 def test_clean_plan():
     assert clean_plan(["a", " A ", "", "b", "c", "d", "e"], "q") == ["a", "b", "c", "d"]
     assert clean_plan([], "the question") == ["the question"]
+
+
+def test_is_sql():
+    assert is_sql("SELECT COUNT(*) FROM films") and is_sql("```sql\nselect a\nfrom b")
+    assert is_sql("WITH x AS (SELECT 1) SELECT * FROM x") and is_sql("DELETE FROM films")
+    assert not is_sql("Which films were rented most in 2025?")
+    assert not is_sql("Delete all films rated G")
+
+
+async def planned(graph, question, model, thread="t1"):
+    return (await ask(graph, planner_turn(question), model, thread))["plan"]
+
+
+async def test_one_step_plan_keeps_the_users_words(make_model):
+    question = "How many active customers are there?"
+    for step in ("SELECT COUNT(*) FROM customers WHERE is_active", "How many customers exist?"):
+        model = make_model([AIMessage(json.dumps({"steps": [step]})), AIMessage("584.")])
+        assert await planned(build_planner(InMemorySaver()), question, model) == [question]
+
+
+async def test_sql_plan_is_retried_then_replaced_by_the_question(make_model):
+    sql = json.dumps({"steps": ["SELECT 1 FROM films", "SELECT 2 FROM movies"]})
+    good = ["Longest film?", "Shortest film?"]
+    model = make_model(
+        [AIMessage(sql), AIMessage(json.dumps({"steps": good}))] + [AIMessage("x")] * 3
+    )
+    assert await planned(build_planner(InMemorySaver()), "Longest and shortest?", model) == good
+    model = make_model([AIMessage(sql), AIMessage(sql), AIMessage("x")])
+    question = "Longest and shortest?"
+    assert await planned(build_planner(InMemorySaver()), question, model) == [question]
+
+
+async def test_follow_up_plan_may_rewrite_the_question(make_model):
+    graph = build_planner(InMemorySaver())
+    full = "How many films are rated PG?"
+    model = make_model(
+        [
+            AIMessage(json.dumps({"steps": ["How many films are rated G?"]})),
+            AIMessage("178."),
+            AIMessage(json.dumps({"steps": [full]})),
+            AIMessage("194."),
+        ]
+    )
+    await planned(graph, "How many films are rated G?", model)
+    assert await planned(graph, "And PG?", model) == [full]
 
 
 class PerQuestion(ScriptedChatModel):

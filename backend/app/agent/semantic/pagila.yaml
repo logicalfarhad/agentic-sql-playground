@@ -108,11 +108,11 @@ joins:
 # Official business definitions. If a user asks for one of these, use exactly this logic.
 metrics:
   revenue:
-    synonyms: [sales, income, turnover, earnings, umsatz, einnahmen]
+    synonyms: [sales, income, turnover, earnings]
     definition: SUM(payment.amount)
     note: Revenue per film/category/store needs payment -> rental -> inventory -> film/store.
   rental_count:
-    synonyms: [rentals, number of rentals, times rented, popularity, ausleihen]
+    synonyms: [rentals, number of rentals, times rented, popularity]
     definition: COUNT(rental.rental_id)
   active_customers:
     synonyms: [active users, customer base]
@@ -136,16 +136,11 @@ synonyms:
   copies: inventory
   genre: category
   genres: category
-  kategorie: category
-  kunde: customer
-  kunden: customer
   employee: staff
   employees: staff
   shop: store
   location: "address -> city -> country"
   where: "address -> city -> country"
-  land: country
-  stadt: city
   age rating: film.rating
   price: film.rental_rate
 

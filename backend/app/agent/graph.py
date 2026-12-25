@@ -91,9 +91,8 @@ Follow-up questions ("and per store?", "only 2025") refer to the conversation so
 and adapt your previous query. If the user states a lasting preference or asks you to
 remember something, call `remember`.
 {schema}{memory}
-Reply in {language}."""
+Reply in English."""
 
-LANGUAGES = {"en": "English", "de": "German"}
 HARNESS = "harness"
 
 
@@ -287,13 +286,11 @@ async def agent_step(
     ctx = runtime.context
     llm_calls = state.get("llm_calls", 0)
     budget = get_settings().max_agent_steps
-    language = LANGUAGES.get(ctx.locale.split("-")[0], "English")
     dataset = load_semantic_layer()["dataset"]
     system = SYSTEM_PROMPT.format(
         dataset=dataset["name"],
         description=dataset["description"].strip(),
         schema=_schema_block(state),
-        language=language,
         memory=_memory_block(state),
     )
     messages = [SystemMessage(system), *_history(state)]

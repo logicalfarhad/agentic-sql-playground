@@ -41,7 +41,7 @@ CASES = [
         ),
     ),
     (
-        "How many customers live in Deutschland?",
+        "How many customers live in Germany?",
         (
             "SELECT COUNT(*)::text AS g FROM customer JOIN address USING (address_id) "
             "JOIN city USING (city_id) JOIN country USING (country_id) WHERE country = 'Germany'"
