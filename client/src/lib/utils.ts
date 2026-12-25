@@ -1,7 +1,4 @@
-import { clsx, type ClassValue } from 'clsx';
-import { twMerge } from 'tailwind-merge';
-
-export const cn = (...inputs: ClassValue[]) => twMerge(clsx(inputs));
+export { cn } from 'cn'; // where shadcn/ui components look for it
 
 // crypto.randomUUID only exists on https and localhost.
 export const newId = () =>

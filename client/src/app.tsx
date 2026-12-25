@@ -1,10 +1,12 @@
 import { Menu, Plus } from 'lucide-react';
-import { Dialog, Tooltip } from 'radix-ui';
 import { useEffect, useState } from 'react';
 import { HashRouter, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router';
-import { toast, Toaster } from 'sonner';
+import { toast } from 'sonner';
 import { Sidebar } from './components/sidebar';
-import { Button } from './components/ui/controls';
+import { Button } from './components/ui/button';
+import { Sheet, SheetContent, SheetTitle, SheetTrigger } from './components/ui/sheet';
+import { Toaster } from './components/ui/sonner';
+import { TooltipProvider } from './components/ui/tooltip';
 import { useStore } from './lib/store';
 import { newId } from './lib/utils';
 import { AboutPage } from './pages/about';
@@ -36,32 +38,29 @@ function Shell() {
 
   return (
     <div className="flex h-dvh">
-      <aside className="hidden w-68 shrink-0 border-r border-line md:block"><Sidebar /></aside>
+      <aside className="hidden w-68 shrink-0 border-r border-border md:block"><Sidebar /></aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-line px-2 py-1 md:hidden">
-          <Dialog.Root open={open} onOpenChange={setOpen}>
-            <Dialog.Trigger asChild><Button variant="ghost" size="icon" aria-label="Open menu" className="size-11"><Menu /></Button></Dialog.Trigger>
-            <Dialog.Portal>
-              <Dialog.Overlay className="fixed inset-0 z-40 animate-fade bg-black/50" />
-              <Dialog.Content aria-describedby={undefined} className="fixed inset-y-0 left-0 z-50 w-76 max-w-[85vw] animate-slide shadow-xl outline-none">
-                <Dialog.Title className="sr-only">Menu</Dialog.Title>
-                <Sidebar onNavigate={() => setOpen(false)} />
-              </Dialog.Content>
-            </Dialog.Portal>
-          </Dialog.Root>
+        <header className="flex items-center justify-between border-b border-border px-2 py-1 md:hidden">
+          <Sheet open={open} onOpenChange={setOpen}>
+            <SheetTrigger asChild><Button variant="ghost" size="icon" aria-label="Open menu" className="size-11"><Menu /></Button></SheetTrigger>
+            <SheetContent side="left" showCloseButton={false} aria-describedby={undefined} className="gap-0">
+              <SheetTitle className="sr-only">Menu</SheetTitle>
+              <Sidebar onNavigate={() => setOpen(false)} />
+            </SheetContent>
+          </Sheet>
           <span className="text-[15px] font-semibold tracking-tight">LLM Insight Expert</span>
           <Button variant="ghost" size="icon" aria-label="New chat" className="size-11" onClick={() => navigate(`/chat/${newId()}`)}><Plus /></Button>
         </header>
         <main className="min-h-0 flex-1"><Outlet /></main>
       </div>
-      <Toaster position="top-center" toastOptions={{ style: { background: 'var(--panel)', color: 'var(--ink)', borderColor: 'var(--line)', fontFamily: 'var(--font-sans)' } }} />
+      <Toaster position="top-center" />
     </div>
   );
 }
 
 export function App() {
   return (
-    <Tooltip.Provider delayDuration={400}>
+    <TooltipProvider delayDuration={400}>
       <HashRouter>
         <Routes>
           <Route element={<Shell />}>
@@ -75,6 +74,6 @@ export function App() {
           </Route>
         </Routes>
       </HashRouter>
-    </Tooltip.Provider>
+    </TooltipProvider>
   );
 }

@@ -27,7 +27,7 @@ sub-agents, a swarm (Phase 3), plan-and-execute and a deep agent (Phase 8).
 |---|---|
 | `backend/` | FastAPI app + LangGraph agent (Python 3.12, managed with `uv`). |
 | `db/` | Postgres image: pgvector + Pagila loaded on first start, plus least-privilege roles. |
-| `client/` | Chat UI: React 19, TypeScript, Vite, Tailwind CSS 4, Radix UI (charts, tables, SQL, query approval, agent steps). See [client/README.md](client/README.md). |
+| `client/` | Chat UI: React 19, TypeScript, Vite, Tailwind CSS 4, shadcn/ui (charts, tables, SQL, query approval, agent steps). See [client/README.md](client/README.md). |
 | `nginx/` | Reverse proxy: `/` → frontend, `/api/` → backend. |
 
 **Safety by design:** the agent's SQL runs as `agent_ro`, which only has `SELECT` grants,

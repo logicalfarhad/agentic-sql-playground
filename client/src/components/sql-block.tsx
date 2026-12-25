@@ -5,10 +5,10 @@ import { CopyButton } from './copy-button';
 
 const KIND = {
   plain: '',
-  keyword: 'text-accent font-medium',
-  string: 'text-ok',
-  number: 'text-warn',
-  comment: 'text-muted italic',
+  keyword: 'text-primary font-medium',
+  string: 'text-success',
+  number: 'text-warning',
+  comment: 'text-muted-foreground italic',
 };
 
 export function SqlBlock({ sql, className }: { sql: string; className?: string }) {

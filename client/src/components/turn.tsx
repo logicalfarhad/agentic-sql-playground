@@ -8,7 +8,8 @@ import { InterruptCard } from './interrupt-card';
 import { Markdown } from './markdown';
 import { Result } from './result';
 import { Steps } from './steps';
-import { Button, Tip } from './ui/controls';
+import { Button } from './ui/button';
+import { Tip } from './tip';
 
 /** The API answers in one piece, so show the time that passed instead of invented steps. */
 function Working({ since }: { since: number }) {
@@ -19,9 +20,9 @@ function Working({ since }: { since: number }) {
   }, []);
   const seconds = Math.max(0, Math.floor((now - since) / 1000));
   return (
-    <div className="flex items-center gap-3 text-muted">
+    <div className="flex items-center gap-3 text-muted-foreground">
       <span className="flex gap-1" aria-hidden>
-        {[0, 1, 2].map((i) => <span key={i} className="size-1.5 animate-pulse rounded-full bg-accent" style={{ animationDelay: `${i * 0.2}s` }} />)}
+        {[0, 1, 2].map((i) => <span key={i} className="size-1.5 animate-pulse rounded-full bg-primary" style={{ animationDelay: `${i * 0.2}s` }} />)}
       </span>
       <span role="status">Working on it</span>
       <span className="text-sm tabular-nums" aria-hidden>{seconds} s</span>
@@ -43,14 +44,14 @@ export function Turn({ chatId, turn, isLast }: { chatId: string; turn: TurnData;
       {turn.status === 'interrupted' && r?.interrupt && (
         isLast
           ? <InterruptCard key={r.interrupt.id} interrupt={r.interrupt} busy={false} onAnswer={(v) => answer(chatId, turn.id, v)} />
-          : <p className="text-muted">Skipped: you asked something else before answering.</p>
+          : <p className="text-muted-foreground">Skipped: you asked something else before answering.</p>
       )}
 
       {turn.status === 'error' && (
-        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-danger/40 bg-danger-soft p-4">
-          <TriangleAlert className="size-5 shrink-0 text-danger" aria-hidden />
+        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-destructive/40 bg-destructive-soft p-4">
+          <TriangleAlert className="size-5 shrink-0 text-destructive" aria-hidden />
           <p className="min-w-48 flex-1 [overflow-wrap:anywhere]">{turn.error}</p>
-          {isLast && <Button onClick={() => retry(chatId, turn.id)}><RotateCcw />Try again</Button>}
+          {isLast && <Button variant="outline" onClick={() => retry(chatId, turn.id)}><RotateCcw />Try again</Button>}
         </div>
       )}
 
@@ -63,15 +64,15 @@ export function Turn({ chatId, turn, isLast }: { chatId: string; turn: TurnData;
             <div className="flex flex-wrap items-center gap-x-1 gap-y-1">
               <CopyButton text={r.query} label="Copy answer" />
               {r.sql && (turn.feedback === 'saved' ? (
-                <span role="status" className="inline-flex h-8 items-center gap-2 px-2 text-sm text-ok"><ThumbsUp className="size-4" aria-hidden />Saved as an example</span>
+                <span role="status" className="inline-flex h-8 items-center gap-2 px-2 text-sm text-success"><ThumbsUp className="size-4" aria-hidden />Saved as an example</span>
               ) : (
                 <Tip label="Saves the question and its query, so the agents can reuse it">
-                  <Button variant="ghost" disabled={turn.feedback === 'saving'} onClick={() => rate(chatId, turn.id)} className="px-2">
+                  <Button variant="ghost" disabled={turn.feedback === 'saving'} onClick={() => rate(chatId, turn.id)} className="px-2 text-muted-foreground">
                     <ThumbsUp />{turn.feedback === 'error' ? 'Not saved, try again' : 'Mark as correct'}
                   </Button>
                 </Tip>
               ))}
-              <span className="ml-auto text-xs text-muted">
+              <span className="ml-auto text-xs text-muted-foreground">
                 {[DESIGNS[turn.mode].name, r.model, turn.seconds !== undefined && formatSeconds(turn.seconds)].filter(Boolean).join(', ')}
               </span>
             </div>

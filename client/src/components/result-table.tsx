@@ -3,7 +3,7 @@ import { useMemo, useState } from 'react';
 import type { Cell, Row } from '@/lib/api';
 import { formatCell, humanize, isMeasure } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { Button } from './ui/controls';
+import { Button } from './ui/button';
 
 const PAGE = 10;
 
@@ -40,24 +40,24 @@ export function ResultTable({ rows, hiddenRows = 0 }: { rows: Row[]; hiddenRows?
   return (
     <div>
       {rows.length > PAGE && (
-        <label className="flex items-center gap-2 border-b border-line px-4 focus-within:bg-hover/50">
-          <Search className="size-4 text-muted" aria-hidden />
+        <label className="flex items-center gap-2 border-b border-border px-4 focus-within:bg-muted/50">
+          <Search className="size-4 text-muted-foreground" aria-hidden />
           <input value={query} placeholder="Search in these rows" aria-label="Search in these rows"
             onChange={(e) => { setQuery(e.target.value); setPage(0); }}
-            className="h-10 w-full bg-transparent text-sm outline-none placeholder:text-muted pointer-coarse:h-11 pointer-coarse:text-base" />
+            className="h-10 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground pointer-coarse:h-11 pointer-coarse:text-base" />
         </label>
       )}
       <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Result rows">
         <table className="w-full text-sm tabular-nums">
           <thead>
-            <tr className="border-b border-line">
+            <tr className="border-b border-border">
               {columns.map((c) => {
                 const dir = sort?.column === c.name ? sort.dir : 0;
                 const Icon = dir === 1 ? ArrowUp : dir === -1 ? ArrowDown : ChevronsUpDown;
                 return (
                   <th key={c.name} scope="col" aria-sort={dir === 1 ? 'ascending' : dir === -1 ? 'descending' : 'none'} className="p-0 font-medium">
                     <button type="button" onClick={() => toggle(c.name)}
-                      className={cn('flex w-full items-center gap-1 px-4 py-2.5 whitespace-nowrap text-muted -outline-offset-2 hover:text-ink', c.numeric && 'flex-row-reverse')}>
+                      className={cn('flex w-full items-center gap-1 px-4 py-2.5 whitespace-nowrap text-muted-foreground -outline-offset-2 hover:text-foreground', c.numeric && 'flex-row-reverse')}>
                       {humanize(c.name)}
                       <Icon className={cn('size-3.5', !dir && 'opacity-50')} aria-hidden />
                     </button>
@@ -68,7 +68,7 @@ export function ResultTable({ rows, hiddenRows = 0 }: { rows: Row[]; hiddenRows?
           </thead>
           <tbody>
             {shown.slice(current * PAGE, (current + 1) * PAGE).map((row, i) => (
-              <tr key={i} className="border-b border-line last:border-0 hover:bg-hover/50">
+              <tr key={i} className="border-b border-border last:border-0 hover:bg-muted/50">
                 {columns.map((c) => (
                   <td key={c.name} className={cn('max-w-80 truncate px-4 py-2', c.numeric && 'text-right')}
                     title={typeof row[c.name] === 'string' && (row[c.name] as string).length > 40 ? String(row[c.name]) : undefined}>
@@ -79,10 +79,10 @@ export function ResultTable({ rows, hiddenRows = 0 }: { rows: Row[]; hiddenRows?
             ))}
           </tbody>
         </table>
-        {!shown.length && <p className="px-4 py-6 text-center text-sm text-muted">No row contains “{query}”.</p>}
+        {!shown.length && <p className="px-4 py-6 text-center text-sm text-muted-foreground">No row contains “{query}”.</p>}
       </div>
       {(pages > 1 || hiddenRows > 0) && (
-        <div className="flex items-center justify-between gap-3 border-t border-line py-1.5 pr-2 pl-4 text-sm text-muted">
+        <div className="flex items-center justify-between gap-3 border-t border-border py-1.5 pr-2 pl-4 text-sm text-muted-foreground">
           <span>
             {shown.length ? `${current * PAGE + 1}–${Math.min(shown.length, (current + 1) * PAGE)} of ${shown.length} rows` : '0 rows'}
             {hiddenRows > 0 && ` (${hiddenRows.toLocaleString('en-US')} more not saved; ask again to load them)`}

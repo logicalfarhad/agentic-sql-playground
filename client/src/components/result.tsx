@@ -1,10 +1,10 @@
-import { Tabs } from 'radix-ui';
 import { lazy, Suspense } from 'react';
 import type { ChatResponse } from '@/lib/api';
 import { formatCell, humanize, isNumeric, isMeasure, isTemporal } from '@/lib/format';
 import type { ChartSpec, Row } from '@/lib/api';
 import { ResultTable } from './result-table';
 import { SqlBlock } from './sql-block';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 
 const ResultChart = lazy(() => import('./result-chart')); // the chart library is the largest part
 
@@ -31,31 +31,30 @@ export function Result({ response, hiddenRows }: { response: ChatResponse; hidde
   ].filter((t) => !!t);
 
   return (
-    <Tabs.Root defaultValue={chartFirst ? 'chart' : rows.length ? 'table' : 'sql'}
-      className="overflow-hidden rounded-xl border border-line bg-panel">
-      <div className="flex items-center justify-between border-b border-line pr-4 pl-1.5">
-        <Tabs.List aria-label="Result" className="flex">
+    <Tabs defaultValue={chartFirst ? 'chart' : rows.length ? 'table' : 'sql'}
+      className="gap-0 overflow-hidden rounded-xl border bg-card">
+      <div className="flex items-center justify-between border-b border-border pr-4 pl-1.5">
+        <TabsList variant="line" aria-label="Result" className="h-10! p-0 pointer-coarse:h-11!">
           {tabs.map((t) => (
-            <Tabs.Trigger key={t.id} value={t.id}
-              className="-mb-px border-b-2 border-transparent px-3 py-2.5 text-sm font-medium text-muted -outline-offset-4 transition-colors hover:text-ink data-[state=active]:border-accent data-[state=active]:text-ink">
+            <TabsTrigger key={t.id} value={t.id} className="h-full px-2.5 text-muted-foreground after:bottom-0! after:bg-primary">
               {t.label}
-            </Tabs.Trigger>
+            </TabsTrigger>
           ))}
-        </Tabs.List>
-        {rows.length > 1 && <span className="text-xs text-muted">{(response.plan?.filter((p) => p.sql).length ?? 0) > 1 && 'Last part of the question, '}{(rows.length + (hiddenRows ?? 0)).toLocaleString('en-US')} rows</span>}
+        </TabsList>
+        {rows.length > 1 && <span className="text-xs text-muted-foreground">{(response.plan?.filter((p) => p.sql).length ?? 0) > 1 && 'Last part of the question, '}{(rows.length + (hiddenRows ?? 0)).toLocaleString('en-US')} rows</span>}
       </div>
-      <Tabs.Content value="chart" className="outline-none">
+      <TabsContent value="chart">
         <Suspense fallback={<div className="h-80" />}><ResultChart rows={rows} spec={response.chart} /></Suspense>
-      </Tabs.Content>
-      <Tabs.Content value="table" className="outline-none">
+      </TabsContent>
+      <TabsContent value="table">
         {single ? (
           <div className="p-4">
-            <div className="text-sm text-muted">{humanize(columns[0])}</div>
+            <div className="text-sm text-muted-foreground">{humanize(columns[0])}</div>
             <div className="text-3xl font-semibold tracking-tight">{formatCell(rows[0][columns[0]], columns[0])}</div>
           </div>
         ) : rows.length > 0 && <ResultTable rows={rows} hiddenRows={hiddenRows} />}
-      </Tabs.Content>
-      {response.sql && <Tabs.Content value="sql" className="outline-none"><SqlBlock sql={response.sql} /></Tabs.Content>}
-    </Tabs.Root>
+      </TabsContent>
+      {response.sql && <TabsContent value="sql"><SqlBlock sql={response.sql} /></TabsContent>}
+    </Tabs>
   );
 }

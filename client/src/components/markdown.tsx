@@ -74,7 +74,7 @@ export function Markdown({ text, foldTables = false }: { text: string; foldTable
       );
       blocks.push(foldTables && rows.length >= FOLD_ROWS ? (
         <details key={key}>
-          <summary className="w-fit text-sm text-muted hover:text-ink">Table from the answer ({rows.length} rows)</summary>
+          <summary className="w-fit text-sm text-muted-foreground hover:text-foreground">Table from the answer ({rows.length} rows)</summary>
           {table}
         </details>
       ) : table);

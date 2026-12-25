@@ -45,19 +45,19 @@ export function ChatPage() {
 
   if (!turns.length) {
     return (
-      <div className="h-full overflow-y-auto">
+      <div className="relative h-full overflow-y-auto">
         <div className="mx-auto flex min-h-full max-w-3xl flex-col justify-center gap-8 px-4 py-10 sm:px-6">
           <div>
             <h1 className="text-3xl font-semibold tracking-tight text-balance sm:text-4xl">What do you want to know?</h1>
-            <p className="mt-2 max-w-xl text-muted">Ask the DVD rental database in plain language. The agents write the SQL, run it and show you how they got the answer.</p>
+            <p className="mt-2 max-w-xl text-muted-foreground">Ask the DVD rental database in plain language. The agents write the SQL, run it and show you how they got the answer.</p>
           </div>
           {composer}
           <ul className="grid gap-2 sm:grid-cols-2" aria-label="Example questions">
             {EXAMPLES.map(({ icon: Icon, text }) => (
               <li key={text}>
                 <button type="button" onClick={() => submit(text)}
-                  className="flex h-full min-h-11 w-full items-start gap-3 rounded-xl px-4 py-3 text-left text-sm transition-colors hover:bg-hover">
-                  <Icon className="mt-0.5 size-4 shrink-0 text-accent" aria-hidden />{text}
+                  className="flex h-full min-h-11 w-full items-start gap-3 rounded-xl px-4 py-3 text-left text-sm transition-colors hover:bg-muted">
+                  <Icon className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden />{text}
                 </button>
               </li>
             ))}
@@ -77,7 +77,7 @@ export function ChatPage() {
       </div>
       <div className="mx-auto w-full max-w-3xl px-4 pb-4 sm:px-6">
         {composer}
-        <p className="mt-2 hidden text-center text-xs text-muted sm:block">Agents can make mistakes. Check the SQL before you rely on a number.</p>
+        <p className="mt-2 hidden text-center text-xs text-muted-foreground sm:block">Agents can make mistakes. Check the SQL before you rely on a number.</p>
       </div>
     </div>
   );

@@ -1,7 +1,8 @@
 import { Check, Copy } from 'lucide-react';
 import { useState } from 'react';
 import { toast } from 'sonner';
-import { Button, Tip } from './ui/controls';
+import { Button } from './ui/button';
+import { Tip } from './tip';
 
 async function copy(text: string) {
   if (navigator.clipboard) return navigator.clipboard.writeText(text);
@@ -19,7 +20,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
   const [done, setDone] = useState(false);
   return (
     <Tip label={done ? 'Copied' : label}>
-      <Button variant="ghost" size="icon" aria-label={label}
+      <Button variant="ghost" size="icon" aria-label={label} className="text-muted-foreground"
         onClick={() =>
           copy(text).then(
             () => {
@@ -28,7 +29,7 @@ export function CopyButton({ text, label }: { text: string; label: string }) {
             },
             () => toast.error('Could not copy. Select the text and copy it yourself.'),
           )}>
-        {done ? <Check className="text-ok" /> : <Copy />}
+        {done ? <Check className="text-success" /> : <Copy />}
       </Button>
     </Tip>
   );
