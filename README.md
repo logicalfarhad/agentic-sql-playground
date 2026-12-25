@@ -530,9 +530,12 @@ case (3.2 points) is noise:
 | Plan-and-execute, first version | 87.1 % | 75.0 % | **4/4** | 6 % | 6.2 | 13.0k | 7.6 / 13.4 s |
 | Plan-and-execute, steps are questions† | 93.3 % | 70.4 % | **4/4** | 13 % | 6.2 | 14.1k | 7.5 / 16.6 s |
 | Deep agent (`--design deep`) | **93.5 %** | 78.6 % | 3/4 | 10 % | 6.8 | 17.6k | 9.0 / 17.0 s |
-| **SQL agent, feedback with totals**‡ (current) | 90.0 % | 74.1 % | 3/4 | 17 % | 4.5 | 12.0k | 6.3 / 10.4 s |
-| **Plan-and-execute, feedback with totals**‡ (current) | 93.3 % | 70.4 % | **4/4** | 10 % | 6.1 | 13.5k | 8.0 / 18.3 s |
-| **Deep agent, feedback with totals**‡ (current) | 90.0 % | 81.5 % | 3/4 | 7 % | 6.8 | 17.0k | 9.7 / 21.0 s |
+| SQL agent, feedback with totals‡ | 90.0 % | 74.1 % | 3/4 | 17 % | 4.5 | 12.0k | 6.3 / 10.4 s |
+| Plan-and-execute, feedback with totals‡ | 93.3 % | 70.4 % | **4/4** | 10 % | 6.1 | 13.5k | 8.0 / 18.3 s |
+| Deep agent, feedback with totals‡ | 90.0 % | 81.5 % | 3/4 | 7 % | 6.8 | 17.0k | 9.7 / 21.0 s |
+| **SQL agent, glossary first**§ (current) | 93.3 % | 74.1 % | 3/4 | 13 % | 4.3 | 11.6k | 6.3 / 10.9 s |
+| **Plan-and-execute, glossary first**§ (current) | **96.7 %** | 70.4 % | **4/4** | 13 % | 5.9 | 13.0k | 7.6 / 13.1 s |
+| **Deep agent, glossary first**§ (current) | 90.0 % | 77.8 % | 3/4 | 7 % | 6.4 | 15.9k | 8.6 / 19.2 s |
 
 \* Before the number-check fixes described below. EX relaxed is lower than Phase 7's 91.7 % because
 the four new compound questions are scored by `contains`, not by rows. The supervisor's routing
@@ -544,6 +547,9 @@ EX relaxed, and this one 28.
 ‡ On the current 30 questions, before the two small fixes named below. On those same 30, the
 earlier versions passed 27 (SQL agent), 28 (planner) and 28 (deep agent); these passed 27, 28
 and 27.
+
+§ Same 30 questions, before the note about stores was moved (see "Look terms up" below).
+The deep agent's 90.0 % includes the case that note broke.
 
 What reading the cases showed:
 
@@ -575,6 +581,16 @@ What reading the cases showed:
   query for the total, so the table showed one number instead of twelve months. The feedback now
   says that no new query is needed (3 of 3 reruns pass). And "about $25,241" for 25,241.89, cut
   off instead of rounded, got a needless note; that passes now.
+- **Look terms up in code, don't ask the model to.** "Revenue of each store" went wrong when the
+  model skipped `lookup_glossary` and guessed: revenue by the customer's home store, or by the
+  cashier's. The prompt already told it to look up. Now, if the question names a defined metric,
+  the `glossary` node makes that call before the model starts, at no extra model call. The
+  question passes in all three designs. Limits: only the listed words count ("earns the most
+  money" is left to the model), and the swarm doesn't have the node.
+- **A note every question reads can break an unrelated one.** The first version also described
+  in `list_tables` that most stores are not in business. With it, the deep agent often listed
+  the 42 never-rented films instead of counting them (the old code passed 9 of 9 runs). The
+  note now sits in the definition of revenue, read only when needed: 6 of 6 pass again.
 - **Self-critique with the same 9B model hurts.** The LLM critic flagged 87 % of answers,
   most often for `LIMIT 5000`, a limit the *harness* appends to every query, not the
   model. It "fixed" three correct answers into wrong ones. One of them: it rejected the correct
@@ -592,12 +608,12 @@ What reading the cases showed:
   failed tool calls fell from 22 of 120 to 1 of 115, and trajectory checks passed rose from 5 to
   7 of 8. The pass count went from 27 to 28, which is noise. A first version of the fix split "which
   three countries have the most customers" into three steps and got it wrong; one top-N example
-  in the prompt stopped that. Two cases still fail: store revenue (credited to the staff member's
-  store, without the glossary) and revenue per year (years returned as timestamps, not as numbers).
+  in the prompt stopped that. Two cases still failed: store revenue (credited to the staff member's
+  store, without the glossary; since fixed, see "Look terms up") and revenue per year (years returned as timestamps, not as numbers).
   Compound questions are still the reason to use it: a simple one pays for an extra planning call.
 - **The deep agent is the most accurate and the most expensive:** best pass rate (93.5 %), with
   50 % more model calls and 46 % more tokens than the SQL agent, at p50 9 s. It
-  solved the store-revenue case that the other designs miss. Delegating with one standalone
+  solved the store-revenue case that the other designs missed then. Delegating with one standalone
   question per `task` helps with the semantic layer. That is one case on one run; it needs a
   repeat before it means anything.
 BIRD-50 (the Phase 7 subset), same model, SQL agent:

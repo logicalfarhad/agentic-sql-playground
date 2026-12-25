@@ -1,7 +1,8 @@
 r"""The Phase 1 SQL agent: a hand-built ReAct loop in LangGraph.
 
     START -> recall --(cache hit)--> cached_sql -> tools -> record_results -> agent -> END
-               \-> retrieve_schema -> agent --(tool calls)--------> tools -> record_results -> agent -> ...
+               \-> retrieve_schema --(a defined metric in the question)--> glossary -> tools -> ...
+                             \-> agent --(tool calls)--------> tools -> record_results -> agent -> ...
                              |--(SQL in text, never run)--> nudge -> agent
                              |--(answer after a query)----> reflect --(problem)--> agent
                              |                                      \--(ok)------> END
@@ -31,6 +32,8 @@ Concepts shown here:
     the agent once. Numbers that are still wrong after that go out with a note. With
     `escalation_model` set, the retry runs on a stronger model: a small model answers most
     questions, the big one only the ones that failed review.
+  * Glossary first (Phase 8): if the question names a defined metric, `glossary` looks it up
+    before the model starts, instead of hoping the model does.
   * Semantic SQL cache (Phase 8): a question that means the same as a verified example
     (same literals, high similarity) skips the tool loop - `cached_sql` runs the stored
     query through the normal tools (approval gate included) and the model only answers.
@@ -57,7 +60,7 @@ from app.agent.context import AgentContext
 from app.agent.llm import get_chat_model, resolve_model_id
 from app.agent.memory import EXAMPLES_NS, facts_ns, user_examples_ns
 from app.agent.reflection import check, critique, with_note
-from app.agent.semantic import load_semantic_layer
+from app.agent.semantic import load_semantic_layer, metrics_in
 from app.agent.toolset import Toolset, local_toolset
 from app.config import get_settings
 from app.tracing import traced_tool_call
@@ -173,6 +176,24 @@ def cached_sql(state: AgentState) -> dict:
             )
         ]
     }
+
+
+def route_after_schema(state: AgentState) -> Literal["glossary", "agent"]:
+    return "glossary" if metrics_in(question_of(state)) else "agent"
+
+
+def glossary(state: AgentState) -> dict:
+    """Look up the business terms in the question before the model starts.
+
+    The prompt asks the model to do this, but a small model sometimes skips it and guesses
+    ("revenue per store" by the customer's home store). Finding a defined word in a question
+    needs no LLM, so the harness makes the call: a normal tool step, visible in the trace.
+    """
+    calls = [
+        {"name": "lookup_glossary", "args": {"term": t}, "id": f"glossary-{i}", "type": "tool_call"}
+        for i, t in enumerate(metrics_in(question_of(state)))
+    ]
+    return {"messages": [AIMessage("", tool_calls=calls, name=HARNESS)]}
 
 
 def make_retrieve_schema(search: BaseTool):
@@ -461,7 +482,12 @@ def build_graph(
         builder.add_node("retrieve_schema", search, cache_policy=policy)
     else:
         builder.add_node("retrieve_schema", lambda _: {"schema_hint": ""})
-    builder.add_edge("retrieve_schema", "agent")
+    if "lookup_glossary" in toolset.tools:
+        builder.add_node("glossary", glossary)
+        builder.add_conditional_edges("retrieve_schema", route_after_schema)
+        builder.add_edge("glossary", "tools")
+    else:
+        builder.add_edge("retrieve_schema", "agent")
     # Like the prebuilt `tools_condition`, plus the unexecuted-SQL check.
     builder.add_conditional_edges("agent", route_after_agent)
     builder.add_edge("nudge", "agent")

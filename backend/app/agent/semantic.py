@@ -4,6 +4,7 @@ The dataset is chosen by the DATASET setting: "pagila" (the app) or "bird" (the 
 section is optional; a dataset without business definitions just has an empty glossary.
 """
 
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -61,3 +62,14 @@ def search_glossary(term: str) -> dict:
         word: target for word, target in layer["synonyms"].items() if t == word or word in t.split()
     }
     return {"metrics": metrics, "synonyms": synonyms}
+
+
+def metrics_in(question: str) -> list[str]:
+    """Metrics the question names, by name or synonym, as whole words ("revenue", "sales")."""
+    found = []
+    for name, metric in load_semantic_layer()["metrics"].items():
+        words = [name.replace("_", " "), *metric.get("synonyms", [])]
+        pattern = "|".join(re.escape(w) for w in words)
+        if re.search(rf"\b(?:{pattern})\b", question, re.IGNORECASE):
+            found.append(name.replace("_", " "))
+    return found

@@ -20,6 +20,7 @@ from app.agent.memory import EXAMPLES_NS
 from app.agent.planner import build_planner, clean_plan, is_sql, plan_view
 from app.agent.planner import new_turn as planner_turn
 from app.agent.reflection import check, unsupported_numbers
+from app.agent.semantic import metrics_in
 from app.agent.supervisor import build_supervisor, intents, rule_route
 from app.agent.supervisor import new_turn as supervisor_turn
 from app.config import get_settings
@@ -82,6 +83,27 @@ async def test_explain_question_reaches_the_analyst_without_llm_routing(make_mod
     )
     assert result["route"] == ["sql_agent", "analyst"]
     assert result["answer"].startswith("Sports leads")
+
+
+# --- glossary first ----------------------------------------------------------------------
+
+
+def test_metrics_in():
+    assert metrics_in("What is the revenue of each store?") == ["revenue"]
+    assert metrics_in("Total SALES and active customers?") == ["revenue", "active customers"]
+    assert metrics_in("Which films are about salesmen?") == []  # whole words only
+    assert metrics_in("Who are our best customers?") == []  # ambiguous: the agent asks
+
+
+async def test_glossary_is_looked_up_before_the_model_starts(make_model):
+    model = make_model([tool_call("run_sql", {"sql": COUNT_G}, "c1"), AIMessage("178.")])
+    result = await ask(build_graph(), new_turn("Revenue of each store?"), model)
+    steps = sql_graph.tool_trace(result["messages"])
+    assert [s["tool"] for s in steps] == ["lookup_glossary", "run_sql"]
+    assert steps[0] == {"tool": "lookup_glossary", "args": {"term": "revenue"}, "ok": True}
+    looked_up = next(m for m in result["messages"] if m.type == "tool")
+    assert "GROUP BY inventory.store_id" in " ".join(looked_up.text.split())
+    assert result["llm_calls"] == 2  # the lookup cost no model call
 
 
 # --- reflection ---------------------------------------------------------------------------
@@ -468,7 +490,8 @@ async def test_deep_agent_answer_is_checked(make_model):
     )
     result = await ask(graph, deep_turn("Revenue per category?"), model)
     assert result["messages"][-1].text == "They are close."
-    assert [t["tool"] for t in result["trace"]] == ["task:sql_analyst", "run_sql", "reflect:checks"]
+    tools = [t["tool"] for t in result["trace"]]
+    assert tools == ["task:sql_analyst", "lookup_glossary", "run_sql", "reflect:checks"]
     assert "adds up to" in result["trace"][-1]["args"]["problem"]
 
     model = make_model([ask_analyst, run, AIMessage("Done."), AIMessage(wrong), AIMessage(wrong)])
