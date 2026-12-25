@@ -27,7 +27,7 @@ sub-agents, a swarm (Phase 3), plan-and-execute and a deep agent (Phase 8).
 |---|---|
 | `backend/` | FastAPI app + LangGraph agent (Python 3.12, managed with `uv`). |
 | `db/` | Postgres image: pgvector + Pagila loaded on first start, plus least-privilege roles. |
-| `client/` | React chat UI (tables, charts, maps, PDF export). |
+| `client/` | Chat UI: React 19, TypeScript, Vite, Tailwind CSS 4, Radix UI (charts, tables, SQL, query approval, agent steps). See [client/README.md](client/README.md). |
 | `nginx/` | Reverse proxy: `/` → frontend, `/api/` → backend. |
 
 **Safety by design:** the agent's SQL runs as `agent_ro`, which only has `SELECT` grants,
@@ -116,7 +116,7 @@ Ideas to look at in `backend/app/agent/supervisor.py` and `workers.py`:
 
 ### Swarm variant (`backend/app/agent/swarm.py`)
 
-The same team, but agents hand off to each other directly. Pick **Agents: Swarm** in the navbar,
+The same team, but agents hand off to each other directly. Pick **Swarm** under the question box,
 or send `"mode": "swarm"` to `/chat`. A handoff is a tool that returns
 `Command(goto="analyst", graph=Command.PARENT)`: it leaves the agent's own graph and tells the
 parent swarm graph where to go. `active_agent` is checkpointed, so the next message goes straight
@@ -617,7 +617,7 @@ REFLECTION=critic ESCALATION_MODEL="gemma4 26b (local)" uv run uvicorn app.main:
 ### Frontend dev server
 
 ```bash
-cd client && npm ci && npm start    # http://localhost:3000, talks to localhost:4000
+cd client && npm ci && npm run dev    # http://localhost:5173, sends /api to localhost:4000
 ```
 
 ## Roadmap
