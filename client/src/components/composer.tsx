@@ -25,7 +25,7 @@ export function Composer({ busy, onAsk, lastQuestion, notice }:
 
   return (
     <form onSubmit={(e) => { e.preventDefault(); submit(); }}
-      className="rounded-2xl border border-input bg-card shadow-sm shadow-black/5 transition-colors focus-within:border-primary">
+      className="rounded-xl border border-input bg-card shadow-xs transition-colors focus-within:border-primary">
       {notice && <p className="border-b border-border px-4 py-2 text-sm text-muted-foreground">{notice}</p>}
       <textarea ref={box} value={draft} rows={1} aria-label="Your question"
         placeholder="Ask about films, customers or revenue"
@@ -52,7 +52,7 @@ export function Composer({ busy, onAsk, lastQuestion, notice }:
             </label>
           </Tip>
         </div>
-        <Button type="submit" size="icon" aria-label="Send question" disabled={busy || !draft.trim()} className="self-end rounded-full"><ArrowUp /></Button>
+        <Button type="submit" size="icon" aria-label="Send question" disabled={busy || !draft.trim()} className="self-end"><ArrowUp /></Button>
       </div>
     </form>
   );

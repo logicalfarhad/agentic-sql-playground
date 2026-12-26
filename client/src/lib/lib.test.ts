@@ -1,4 +1,5 @@
 import { chartDefaults } from '@/components/result-chart';
+import { fileName, toCsv, toTsv } from './export';
 import { formatCell, humanize, isMeasure } from './format';
 import { formatSql, tokenize } from './sql';
 
@@ -32,4 +33,12 @@ test('charts: agent spec wins, trends are lines, ids alone are not charted', () 
   expect(chartDefaults([{ film_id: 1, title: 'A' }, { film_id: 2, title: 'B' }], null)).toBeNull();
   expect(chartDefaults([{ n: 1, x: 'a' }], null)).toBeNull();
   expect(isMeasure([{ store_id: 1 }], 'store_id')).toBe(false);
+});
+
+test('export: CSV keeps raw values, quotes what needs it and defuses formulas', () => {
+  const rows = [{ name: 'Smith, "Jo"', revenue: 26254.84, note: null }, { name: '=HYPERLINK("x")', revenue: -5, note: '+49 30' }];
+  expect(toCsv(rows)).toBe('name,revenue,note\r\n"Smith, ""Jo""",26254.84,\r\n"\'=HYPERLINK(""x"")",-5,+49 30');
+  expect(toTsv([{ month: '2025-01-01T00:00:00Z', revenue: 1234.5 }])).toBe('month\trevenue\n2025-01\t1234.5');
+  expect(fileName('Which films are rented the most? Top 10', 'csv')).toBe('which-films-are-rented-the-most-top-10.csv');
+  expect(fileName('???', 'png')).toBe('result.png');
 });

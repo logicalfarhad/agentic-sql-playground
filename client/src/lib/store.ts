@@ -18,7 +18,7 @@ export type Turn = {
   hiddenRows?: number; // rows left out when the chat was saved to this browser
 };
 // A chat's id is its thread id: the backend keeps the conversation's memory under it.
-export type Chat = { id: string; title: string; updatedAt: number; turns: Turn[] };
+export type Chat = { id: string; title: string; updatedAt: number; turns: Turn[]; pinned?: boolean };
 export type Theme = 'system' | 'light' | 'dark';
 
 const MAX_CHATS = 40;
@@ -40,6 +40,8 @@ type Actions = {
   answer: (chatId: string, turnId: string, value: unknown) => Promise<void>;
   retry: (chatId: string, turnId: string) => Promise<void>;
   rate: (chatId: string, turnId: string) => Promise<void>;
+  renameChat: (chatId: string, title: string) => void;
+  pinChat: (chatId: string, pinned: boolean) => void;
   removeChat: (chatId: string) => void;
   restoreChat: (chat: Chat) => void;
 };
@@ -112,7 +114,8 @@ export const useStore = create<State & Actions>()(
           setState((s) => {
             const chat = s.chats.find((c) => c.id === chatId) ?? { id: chatId, title: question, updatedAt: 0, turns: [] };
             const updated = { ...chat, updatedAt: Date.now(), turns: [...chat.turns, turn] };
-            return { draft: '', chats: [updated, ...s.chats.filter((c) => c.id !== chatId)].slice(0, MAX_CHATS) };
+            const chats = [updated, ...s.chats.filter((c) => c.id !== chatId)];
+            return { draft: '', chats: chats.filter((c, i) => i < MAX_CHATS || c.pinned) }; // pinned chats are never dropped
           });
           await send(chatId, turn);
         },
@@ -163,6 +166,8 @@ export const useStore = create<State & Actions>()(
           }
         },
 
+        renameChat: (chatId, title) => setState((s) => ({ chats: s.chats.map((c) => (c.id === chatId ? { ...c, title } : c)) })),
+        pinChat: (chatId, pinned) => setState((s) => ({ chats: s.chats.map((c) => (c.id === chatId ? { ...c, pinned } : c)) })),
         removeChat: (chatId) => setState((s) => ({ chats: s.chats.filter((c) => c.id !== chatId) })),
         restoreChat: (chat) =>
           setState((s) => ({ chats: [...s.chats, chat].sort((a, b) => b.updatedAt - a.updatedAt) })),

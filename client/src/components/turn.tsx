@@ -1,9 +1,10 @@
-import { RotateCcw, ThumbsUp, TriangleAlert } from 'lucide-react';
+import { ThumbsUp } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { DESIGNS } from '@/lib/designs';
 import { formatSeconds } from '@/lib/format';
 import { useStore, type Turn as TurnData } from '@/lib/store';
 import { CopyButton } from './copy-button';
+import { ErrorAlert } from './error-alert';
 import { InterruptCard } from './interrupt-card';
 import { Markdown } from './markdown';
 import { Result } from './result';
@@ -47,18 +48,12 @@ export function Turn({ chatId, turn, isLast }: { chatId: string; turn: TurnData;
           : <p className="text-muted-foreground">Skipped: you asked something else before answering.</p>
       )}
 
-      {turn.status === 'error' && (
-        <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-destructive/40 bg-destructive-soft p-4">
-          <TriangleAlert className="size-5 shrink-0 text-destructive" aria-hidden />
-          <p className="min-w-48 flex-1 [overflow-wrap:anywhere]">{turn.error}</p>
-          {isLast && <Button variant="outline" onClick={() => retry(chatId, turn.id)}><RotateCcw />Try again</Button>}
-        </div>
-      )}
+      {turn.status === 'error' && <ErrorAlert message={turn.error ?? 'Something went wrong.'} onRetry={isLast ? () => retry(chatId, turn.id) : undefined} />}
 
       {turn.status === 'done' && r && (
         <>
           <Markdown text={r.query} foldTables={r.queryResult !== false} />
-          <Result response={r} hiddenRows={turn.hiddenRows} />
+          <Result response={r} hiddenRows={turn.hiddenRows} title={turn.question} />
           <div className="grid gap-1">
             <Steps response={r} />
             <div className="flex flex-wrap items-center gap-x-1 gap-y-1">

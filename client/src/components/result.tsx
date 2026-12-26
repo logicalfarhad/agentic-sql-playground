@@ -1,9 +1,12 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
 import type { ChatResponse } from '@/lib/api';
 import { formatCell, humanize, isNumeric, isMeasure, isTemporal } from '@/lib/format';
 import type { ChartSpec, Row } from '@/lib/api';
+import { ExportMenu } from './export-menu';
 import { ResultTable } from './result-table';
 import { SqlBlock } from './sql-block';
+import { Card } from './ui/card';
+import { Skeleton } from './ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from './ui/tabs';
 
 const ResultChart = lazy(() => import('./result-chart')); // the chart library is the largest part
@@ -16,7 +19,9 @@ const canChart = (rows: Row[], spec: ChartSpec | null) => {
   return columns.some((c) => isMeasure(rows, c));
 };
 
-export function Result({ response, hiddenRows }: { response: ChatResponse; hiddenRows?: number }) {
+export function Result({ response, hiddenRows, title }: { response: ChatResponse; hiddenRows?: number; title: string }) {
+  const card = useRef<HTMLDivElement>(null);
+  const [picked, setPicked] = useState<string | null>(null);
   const rows = response.queryResult || [];
   if (!rows.length && !response.sql) return null;
   const columns = Object.keys(rows[0] ?? {});
@@ -30,10 +35,12 @@ export function Result({ response, hiddenRows }: { response: ChatResponse; hidde
     response.sql && { id: 'sql', label: 'SQL' },
   ].filter((t) => !!t);
 
+  const tab = picked ?? (chartFirst ? 'chart' : rows.length ? 'table' : 'sql');
+
   return (
-    <Tabs defaultValue={chartFirst ? 'chart' : rows.length ? 'table' : 'sql'}
-      className="gap-0 overflow-hidden rounded-xl border bg-card">
-      <div className="flex items-center justify-between border-b border-border pr-4 pl-1.5">
+    <Card ref={card} className="py-0">
+    <Tabs value={tab} onValueChange={setPicked} className="gap-0">
+      <div className="flex items-center justify-between border-b border-border bg-muted/40 gap-2 pr-2 pl-1.5">
         <TabsList variant="line" aria-label="Result" className="h-10! p-0 pointer-coarse:h-11!">
           {tabs.map((t) => (
             <TabsTrigger key={t.id} value={t.id} className="h-full px-2.5 text-muted-foreground after:bottom-0! after:bg-primary">
@@ -41,10 +48,13 @@ export function Result({ response, hiddenRows }: { response: ChatResponse; hidde
             </TabsTrigger>
           ))}
         </TabsList>
-        {rows.length > 1 && <span className="text-xs text-muted-foreground">{(response.plan?.filter((p) => p.sql).length ?? 0) > 1 && 'Last part of the question, '}{(rows.length + (hiddenRows ?? 0)).toLocaleString('en-US')} rows</span>}
+        <div className="flex items-center gap-2">
+        {rows.length > 1 && <span className="text-right text-xs text-muted-foreground">{(response.plan?.filter((p) => p.sql).length ?? 0) > 1 && 'Last part of the question, '}{(rows.length + (hiddenRows ?? 0)).toLocaleString('en-US')} rows</span>}
+        {rows.length > 0 && <ExportMenu rows={rows} hiddenRows={hiddenRows} title={title} chart={tab === 'chart' ? card : null} />}
+        </div>
       </div>
       <TabsContent value="chart">
-        <Suspense fallback={<div className="h-80" />}><ResultChart rows={rows} spec={response.chart} /></Suspense>
+        <Suspense fallback={<Skeleton className="m-4 h-72" />}><ResultChart rows={rows} spec={response.chart} /></Suspense>
       </TabsContent>
       <TabsContent value="table">
         {single ? (
@@ -56,5 +66,6 @@ export function Result({ response, hiddenRows }: { response: ChatResponse; hidde
       </TabsContent>
       {response.sql && <TabsContent value="sql"><SqlBlock sql={response.sql} /></TabsContent>}
     </Tabs>
+    </Card>
   );
 }

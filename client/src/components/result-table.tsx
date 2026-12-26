@@ -3,7 +3,9 @@ import { useMemo, useState } from 'react';
 import type { Cell, Row } from '@/lib/api';
 import { formatCell, humanize, isMeasure } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { ScrollTable } from './scroll-table';
 import { Button } from './ui/button';
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from './ui/table';
 
 const PAGE = 10;
 
@@ -47,40 +49,38 @@ export function ResultTable({ rows, hiddenRows = 0 }: { rows: Row[]; hiddenRows?
             className="h-10 w-full bg-transparent text-sm outline-none placeholder:text-muted-foreground pointer-coarse:h-11 pointer-coarse:text-base" />
         </label>
       )}
-      <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Result rows">
-        <table className="w-full text-sm tabular-nums">
-          <thead>
-            <tr className="border-b border-border">
+      <ScrollTable label="Result rows" className="tabular-nums">
+          <TableHeader>
+            <TableRow className="hover:bg-transparent">
               {columns.map((c) => {
                 const dir = sort?.column === c.name ? sort.dir : 0;
                 const Icon = dir === 1 ? ArrowUp : dir === -1 ? ArrowDown : ChevronsUpDown;
                 return (
-                  <th key={c.name} scope="col" aria-sort={dir === 1 ? 'ascending' : dir === -1 ? 'descending' : 'none'} className="p-0 font-medium">
+                  <TableHead key={c.name} scope="col" aria-sort={dir === 1 ? 'ascending' : dir === -1 ? 'descending' : 'none'} className="p-0">
                     <button type="button" onClick={() => toggle(c.name)}
                       className={cn('flex w-full items-center gap-1 px-4 py-2.5 whitespace-nowrap text-muted-foreground -outline-offset-2 hover:text-foreground', c.numeric && 'flex-row-reverse')}>
                       {humanize(c.name)}
                       <Icon className={cn('size-3.5', !dir && 'opacity-50')} aria-hidden />
                     </button>
-                  </th>
+                  </TableHead>
                 );
               })}
-            </tr>
-          </thead>
-          <tbody>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
             {shown.slice(current * PAGE, (current + 1) * PAGE).map((row, i) => (
-              <tr key={i} className="border-b border-border last:border-0 hover:bg-muted/50">
+              <TableRow key={i}>
                 {columns.map((c) => (
-                  <td key={c.name} className={cn('max-w-80 truncate px-4 py-2', c.numeric && 'text-right')}
+                  <TableCell key={c.name} className={cn('max-w-80 truncate px-4 py-2', c.numeric && 'text-right')}
                     title={typeof row[c.name] === 'string' && (row[c.name] as string).length > 40 ? String(row[c.name]) : undefined}>
                     {formatCell(row[c.name], c.name)}
-                  </td>
+                  </TableCell>
                 ))}
-              </tr>
+              </TableRow>
             ))}
-          </tbody>
-        </table>
-        {!shown.length && <p className="px-4 py-6 text-center text-sm text-muted-foreground">No row contains “{query}”.</p>}
-      </div>
+          </TableBody>
+      </ScrollTable>
+      {!shown.length && <p className="px-4 py-6 text-center text-sm text-muted-foreground">No row contains “{query}”.</p>}
       {(pages > 1 || hiddenRows > 0) && (
         <div className="flex items-center justify-between gap-3 border-t border-border py-1.5 pr-2 pl-4 text-sm text-muted-foreground">
           <span>

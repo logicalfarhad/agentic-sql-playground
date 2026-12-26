@@ -1,10 +1,11 @@
 import { ChartColumn, ChartLine, ChartPie } from 'lucide-react';
 import { useState } from 'react';
-import { Bar, BarChart, CartesianGrid, Cell as Slice, LabelList, Line, LineChart, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import { Bar, BarChart, CartesianGrid, Cell as Slice, LabelList, Line, LineChart, Pie, PieChart, XAxis, YAxis } from 'recharts';
 import type { ChartSpec, Row } from '@/lib/api';
 import { formatCell, formatTick, humanize, isMeasure, isNumeric, isTemporal } from '@/lib/format';
 import { OptionSelect } from './option-select';
 import { Tip } from './tip';
+import { ChartContainer, ChartTooltip, ChartTooltipContent } from './ui/chart';
 import { ToggleGroup, ToggleGroupItem } from './ui/toggle-group';
 
 const MAX_BARS = 25;
@@ -23,17 +24,6 @@ export function chartDefaults(rows: Row[], spec: ChartSpec | null) {
   if (!y) return null; // only ids and years: a chart of them says nothing
   const x = columns.find((c) => c !== y && !numeric.includes(c)) ?? columns.find((c) => c !== y)!;
   return { x, y, kind: (isTemporal(rows, x) ? 'line' : 'bar') as Kind };
-}
-
-function Readout({ active, payload, x, y }: { active?: boolean; payload?: { payload: { raw: Row } }[]; x: string; y: string }) {
-  const row = active && payload?.[0]?.payload.raw;
-  if (!row) return null;
-  return (
-    <div className="rounded-lg border border-border bg-card px-3 py-2 text-sm shadow-lg shadow-black/10">
-      <div className="font-semibold tabular-nums">{formatCell(row[y], y)}</div>
-      <div className="text-muted-foreground">{formatCell(row[x], x)}</div>
-    </div>
-  );
 }
 
 // Keeps abbreviations: "Store ID" -> "store ID".
@@ -62,7 +52,17 @@ export default function ResultChart({ rows, spec }: { rows: Row[]; spec: ChartSp
   const suggested = spec && spec.x === x && spec.y === y && spec.chart_type === drawn;
   // The backend's fallback title is built from raw column names.
   const title = (suggested && !spec.title?.includes('_') && spec.title) || `${humanize(y)} by ${lower(humanize(x))}`;
-  const tooltip = <Tooltip content={<Readout x={x} y={y} />} cursor={drawn === 'line' ? { stroke: 'var(--input)' } : { fill: 'var(--muted)', opacity: 0.6 }} isAnimationActive={false} />;
+  const tooltip = (
+    <ChartTooltip isAnimationActive={false} cursor={drawn === 'line' ? { stroke: 'var(--input)' } : { fill: 'var(--muted)', opacity: 0.6 }}
+      content={<ChartTooltipContent
+        labelFormatter={(_, payload) => formatCell((payload[0]?.payload as { raw: Row }).raw[x], x)}
+        formatter={(value) => (
+          <div className="flex flex-1 justify-between gap-4">
+            <span className="text-muted-foreground">{humanize(y)}</span>
+            <span className="font-medium tabular-nums">{formatCell(value as number, y)}</span>
+          </div>
+        )} />} />
+  );
   const numberLabel = (v: unknown) => (typeof v === 'number' ? formatTick(v) : '');
 
   return (
@@ -86,8 +86,7 @@ export default function ResultChart({ rows, spec }: { rows: Row[]; spec: ChartSp
 
       <figure className="px-4 pt-4 pb-3">
         <figcaption className="mb-3 text-sm font-medium">{title}</figcaption>
-        <div style={{ height: sideways ? data.length * 30 + 34 : 280 }}>
-          <ResponsiveContainer width="100%" height="100%">
+        <ChartContainer config={{ value: { label: humanize(y), color: 'var(--chart-1)' } }} className="aspect-auto w-full" style={{ height: sideways ? data.length * 30 + 34 : 280 }}>
             {drawn === 'pie' ? (
               <PieChart accessibilityLayer>
                 {tooltip}
@@ -101,16 +100,16 @@ export default function ResultChart({ rows, spec }: { rows: Row[]; spec: ChartSp
                 <XAxis dataKey="i" {...axis} tickFormatter={labelAt} minTickGap={24} tickMargin={8} />
                 <YAxis {...axis} axisLine={false} width="auto" tickCount={6} tickFormatter={formatTick} />
                 {tooltip}
-                <Line dataKey="value" stroke="var(--chart-1)" strokeWidth={2} strokeLinecap="round" isAnimationActive={false}
-                  dot={data.length <= 31 ? { r: 4, fill: 'var(--chart-1)', stroke: 'var(--card)', strokeWidth: 2 } : false}
-                  activeDot={{ r: 6, fill: 'var(--chart-1)', stroke: 'var(--card)', strokeWidth: 2 }} />
+                <Line dataKey="value" stroke="var(--color-value)" strokeWidth={2} strokeLinecap="round" isAnimationActive={false}
+                  dot={data.length <= 31 ? { r: 4, fill: 'var(--color-value)', stroke: 'var(--card)', strokeWidth: 2 } : false}
+                  activeDot={{ r: 6, fill: 'var(--color-value)', stroke: 'var(--card)', strokeWidth: 2 }} />
               </LineChart>
             ) : sideways ? (
               <BarChart layout="vertical" data={data} margin={{ top: 0, right: 56, left: 0, bottom: 0 }} accessibilityLayer>
                 <XAxis type="number" hide domain={[(min: number) => Math.min(0, min), 'dataMax']} />
                 <YAxis type="category" dataKey="i" {...axis} width={Math.min(170, longest * 7.5 + 12)} interval={0} tickFormatter={(i) => shorten(labelAt(i), 21)} />
                 {tooltip}
-                <Bar dataKey="value" fill="var(--chart-1)" maxBarSize={18} radius={[0, 4, 4, 0]} isAnimationActive={false}>
+                <Bar dataKey="value" fill="var(--color-value)" maxBarSize={18} radius={[0, 4, 4, 0]} isAnimationActive={false}>
                   <LabelList dataKey="value" position="right" formatter={numberLabel} fill="var(--foreground)" fontSize={12} />
                 </Bar>
               </BarChart>
@@ -120,13 +119,12 @@ export default function ResultChart({ rows, spec }: { rows: Row[]; spec: ChartSp
                 <XAxis dataKey="i" {...axis} tickFormatter={(i) => shorten(labelAt(i), 14)} tickMargin={8} />
                 <YAxis {...axis} axisLine={false} width="auto" tickCount={6} tickFormatter={formatTick} />
                 {tooltip}
-                <Bar dataKey="value" fill="var(--chart-1)" maxBarSize={24} radius={[4, 4, 0, 0]} isAnimationActive={false}>
+                <Bar dataKey="value" fill="var(--color-value)" maxBarSize={24} radius={[4, 4, 0, 0]} isAnimationActive={false}>
                   {data.length <= 8 && <LabelList dataKey="value" position="top" formatter={numberLabel} fill="var(--foreground)" fontSize={12} />}
                 </Bar>
               </BarChart>
             )}
-          </ResponsiveContainer>
-        </div>
+        </ChartContainer>
         {drawn === 'pie' && (
           <ul className="mx-auto mt-3 grid max-w-sm gap-1.5 text-sm">
             {data.map((d) => (

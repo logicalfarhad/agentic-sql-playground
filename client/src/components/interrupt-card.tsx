@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { Interrupt } from '@/lib/api';
 import { formatSql } from '@/lib/sql';
 import { Button } from './ui/button';
+import { Card } from './ui/card';
 import { Input } from './ui/input';
 import { Textarea } from './ui/textarea';
 
@@ -13,7 +14,7 @@ export function InterruptCard({ interrupt, busy, onAnswer }: { interrupt: Interr
   const [text, setText] = useState('');
 
   return (
-    <section aria-label="The agent needs your answer" className="grid gap-3 rounded-xl border border-warning/40 bg-warning-soft p-4">
+    <Card role="region" aria-label="The agent needs your answer" className="gap-3 bg-warning-soft px-(--card-spacing) text-base ring-warning/40">
       {interrupt.type === 'clarify' && (
         <>
           <h3 className="font-semibold">{interrupt.question}</h3>
@@ -57,6 +58,6 @@ export function InterruptCard({ interrupt, busy, onAnswer }: { interrupt: Interr
           </div>
         </>
       )}
-    </section>
+    </Card>
   );
 }

@@ -1,16 +1,25 @@
-import { MessageCircleQuestion, Search } from 'lucide-react';
+import { MessageCircleQuestion, Search, Table2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router';
+import { useNavigate, useSearchParams } from 'react-router';
+import { ErrorAlert } from '@/components/error-alert';
+import { PageHeader } from '@/components/page-header';
+import { ScrollTable } from '@/components/scroll-table';
 import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Skeleton } from '@/components/ui/skeleton';
+import { TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api, type SchemaTable } from '@/lib/api';
 import { humanize } from '@/lib/format';
 import { useStore } from '@/lib/store';
+import { cn } from '@/lib/utils';
 
 export function DataPage() {
   const [tables, setTables] = useState<SchemaTable[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [params, setParams] = useSearchParams();
+  const picked = params.get('table') ?? 'film';
   const navigate = useNavigate();
   const load = () => {
     setError(null);
@@ -20,49 +29,66 @@ export function DataPage() {
 
   const q = query.trim().toLowerCase();
   const shown = (tables ?? []).filter((t) => !q || t.table.includes(q) || t.columns.some((c) => c.name.includes(q)));
+  const table = shown.find((t) => t.table === picked) ?? shown[0];
+  const described = table?.columns.some((c) => c.description);
 
   return (
     <div className="relative h-full overflow-y-auto">
       <div className="mx-auto grid max-w-5xl gap-6 px-4 py-8 sm:px-6">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Data</h1>
-          <p className="mt-1 max-w-2xl text-muted-foreground">Pagila, an open-source sample database of a DVD rental business. The agents can read these tables but never change them.</p>
-        </div>
-        {error && (
-          <div role="alert" className="flex flex-wrap items-center gap-3 rounded-xl border border-destructive/40 bg-destructive-soft p-4">
-            <p className="flex-1">{error}</p><Button variant="outline" onClick={load}>Try again</Button>
-          </div>
-        )}
+        <PageHeader title="Data">Pagila, an open-source sample database of a DVD rental business. The agents can read these tables but never change them.</PageHeader>
+        {error && <ErrorAlert message={error} onRetry={load} />}
+        {!tables && !error && <div role="status" aria-label="Loading the tables"><Skeleton className="h-96 rounded-xl" /></div>}
         {tables && (
-          <>
-            <div className="relative max-w-md">
-              <Search className="absolute top-2.5 left-3 size-4 text-muted-foreground" aria-hidden />
-              <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a table or column" aria-label="Find a table or column" className="h-9 bg-card pl-9" />
+          <Card className="grid gap-0 py-0 md:grid-cols-[16rem_1fr]">
+            <div className="border-b border-border md:border-r md:border-b-0">
+              <div className="relative border-b border-border p-2">
+                <Search className="absolute top-4.5 left-4.5 size-4 text-muted-foreground" aria-hidden />
+                <Input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Find a table or column" aria-label="Find a table or column" className="h-9 pl-9" />
+              </div>
+              <ul aria-label="Tables" className="max-h-56 overflow-y-auto p-2 md:max-h-none">
+                {shown.map((t) => (
+                  <li key={t.table}>
+                    <button type="button" aria-pressed={t === table} onClick={() => setParams({ table: t.table }, { replace: true })}
+                      className={cn('flex min-h-8 w-full items-center gap-2 rounded-md px-2.5 text-left text-sm transition-colors hover:bg-muted pointer-coarse:min-h-11', t === table && 'bg-primary-soft font-medium text-primary hover:bg-primary-soft')}>
+                      <Table2 className="size-4 shrink-0 opacity-70" aria-hidden />
+                      <span className="truncate">{t.table}</span>
+                      <span className={cn('ml-auto text-xs tabular-nums', t !== table && 'text-muted-foreground')}>{t.columns.length}<span className="sr-only"> columns</span></span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+              {!shown.length && <p className="px-4 pb-4 text-sm text-muted-foreground">No table or column contains “{query}”.</p>}
             </div>
-            <div className="gap-4 md:columns-2">
-              {shown.map((t) => (
-                <section key={t.table} className="mb-4 break-inside-avoid overflow-hidden rounded-xl border border-border bg-card">
-                  <div className="flex items-center justify-between gap-2 border-b border-border py-2 pr-2 pl-4">
-                    <h2 className="font-mono text-sm font-medium">{t.table}</h2>
-                    <Button variant="ghost" onClick={() => { useStore.getState().set({ draft: `What is in the ${t.table} table?` }); navigate('/'); }}>
-                      <MessageCircleQuestion />Ask<span className="sr-only"> about {humanize(t.table)}</span>
-                    </Button>
+            {table && (
+              <section aria-label={`Table ${table.table}`} className="min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                  <div>
+                    <h2 className="font-mono text-base font-semibold">{table.table}</h2>
+                    <p className="mt-0.5 text-sm text-muted-foreground">{table.description || `${table.columns.length} columns`}</p>
                   </div>
-                  {t.description && <p className="px-4 pt-3 text-sm text-muted-foreground">{t.description}</p>}
-                  <dl className="grid gap-1 px-4 py-3 text-[13px]">
-                    {t.columns.map((c) => (
-                      <div key={c.name} className="flex flex-wrap justify-between gap-x-4">
-                        <dt className="font-mono">{c.name}</dt>
-                        <dd className="text-muted-foreground">{c.type}</dd>
-                        {c.description && <dd className="w-full text-muted-foreground">{c.description}</dd>}
-                      </div>
-                    ))}
-                  </dl>
-                </section>
-              ))}
-            </div>
-            {!shown.length && <p className="text-muted-foreground">No table or column contains “{query}”.</p>}
-          </>
+                  <Button variant="outline" onClick={() => { useStore.getState().set({ draft: `What is in the ${table.table} table?` }); navigate('/'); }}>
+                    <MessageCircleQuestion />Ask<span className="sr-only"> about {humanize(table.table)}</span>
+                  </Button>
+                </div>
+                <div className="border-t border-border">
+                  <ScrollTable label="Columns">
+                    <TableHeader className="bg-muted/50">
+                      <TableRow>{['Column', 'Type', described && 'Description'].map((h) => h && <TableHead key={h} scope="col" className="h-9 px-5 text-muted-foreground">{h}</TableHead>)}</TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {table.columns.map((c) => (
+                        <TableRow key={c.name}>
+                          <TableCell className={cn('px-5 font-mono text-[13px]', q && c.name.includes(q) && 'font-semibold text-primary')}>{c.name}</TableCell>
+                          <TableCell className="px-5 text-muted-foreground">{c.type}</TableCell>
+                          {described && <TableCell className="px-5 whitespace-normal text-muted-foreground">{c.description}</TableCell>}
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </ScrollTable>
+                </div>
+              </section>
+            )}
+          </Card>
         )}
       </div>
     </div>

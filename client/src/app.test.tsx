@@ -98,7 +98,8 @@ test('a deleted chat can be restored', async () => {
   render(<App />);
   await ask('Keep me');
   await screen.findByText('178 films');
-  await userEvent.click(screen.getByRole('button', { name: 'Delete chat: Keep me' }));
+  await userEvent.click(screen.getByRole('button', { name: 'Options for chat: Keep me' }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
   expect(screen.queryByRole('link', { name: 'Keep me' })).not.toBeInTheDocument();
   await userEvent.click(await screen.findByRole('button', { name: 'Undo' }));
   expect(await screen.findByRole('link', { name: 'Keep me' })).toBeInTheDocument();
@@ -113,4 +114,45 @@ test('marking an answer as correct rates exactly this answer', async () => {
   await userEvent.click(await screen.findByRole('button', { name: 'Not saved, try again' }));
   expect(await screen.findByText('Saved as an example')).toBeInTheDocument();
   expect(calls.at(-1)).toMatchObject({ path: '/api/feedback', body: { checkpoint_id: 'c1', mode: 'supervisor' } });
+});
+
+test('the start page is empty when it is opened from a chat', async () => {
+  render(<App />);
+  await ask('First');
+  await screen.findByText('178 films');
+  act(() => { location.hash = '#/'; });
+  expect(await screen.findByRole('heading', { name: 'What do you want to know?' })).toBeInTheDocument();
+});
+
+test('a chat can be renamed and pinned, and both survive a reload', async () => {
+  render(<App />);
+  await ask('Old name');
+  await screen.findByText('178 films');
+  await userEvent.click(screen.getByRole('button', { name: 'Options for chat: Old name' }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: 'Rename' }));
+  const name = await screen.findByRole('textbox', { name: 'Chat name' });
+  await userEvent.clear(name);
+  await userEvent.type(name, 'New name{Enter}');
+  await userEvent.click(await screen.findByRole('button', { name: 'Options for chat: New name' }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: 'Pin' }));
+  expect(await screen.findByRole('heading', { name: 'Pinned' })).toBeInTheDocument();
+  expect(JSON.parse(localStorage.getItem('chats')!).state.chats[0]).toMatchObject({ title: 'New name', pinned: true });
+});
+
+test('a pinned chat is kept when old chats are dropped', async () => {
+  useStore.setState({ chats: Array.from({ length: 40 }, (_, i) => ({ id: `c${i}`, title: `Chat ${i}`, updatedAt: 100 - i, turns: [], pinned: i === 39 })) });
+  await useStore.getState().ask('new', 'Newest');
+  await useStore.getState().ask('newer', 'Newer');
+  expect(useStore.getState().chats.map((c) => c.id)).toContain('c39');
+  expect(useStore.getState().chats.map((c) => c.id)).not.toContain('c38');
+});
+
+test('Ctrl+K finds a table and opens it', async () => {
+  replies['/api/schema'] = { body: ['film', 'store'].map((table) => ({ table, description: null, columns: [{ name: `${table}_id`, type: 'integer', description: null }] })) };
+  render(<App />);
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await screen.findByRole('option', { name: 'store' });
+  await userEvent.type(screen.getByRole('combobox', { name: 'Search' }), 'store{Enter}');
+  expect(await screen.findByRole('heading', { name: 'store' })).toBeInTheDocument();
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });

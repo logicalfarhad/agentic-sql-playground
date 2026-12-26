@@ -2,7 +2,9 @@ import { Menu, Plus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { HashRouter, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router';
 import { toast } from 'sonner';
+import { CommandMenu } from './components/command-menu';
 import { Sidebar } from './components/sidebar';
+import { TopBar } from './components/top-bar';
 import { Button } from './components/ui/button';
 import { Sheet, SheetContent, SheetTitle, SheetTrigger } from './components/ui/sheet';
 import { Toaster } from './components/ui/sonner';
@@ -20,7 +22,7 @@ function useTheme() {
     const apply = () => {
       const dark = theme === 'dark' || (theme === 'system' && system.matches);
       document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#0e1415' : '#f5f7f7');
+      document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#10131a' : '#ffffff');
     };
     apply();
     system.addEventListener('change', apply);
@@ -30,6 +32,7 @@ function useTheme() {
 
 function Shell() {
   const [open, setOpen] = useState(false);
+  const [searching, setSearching] = useState(false);
   const navigate = useNavigate();
   useTheme();
   useEffect(() => {
@@ -38,21 +41,23 @@ function Shell() {
 
   return (
     <div className="flex h-dvh">
-      <aside className="hidden w-68 shrink-0 border-r border-border md:block"><Sidebar /></aside>
+      <aside className="hidden w-64 shrink-0 border-r border-border md:block"><Sidebar onSearch={() => setSearching(true)} /></aside>
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex items-center justify-between border-b border-border px-2 py-1 md:hidden">
           <Sheet open={open} onOpenChange={setOpen}>
             <SheetTrigger asChild><Button variant="ghost" size="icon" aria-label="Open menu" className="size-11"><Menu /></Button></SheetTrigger>
             <SheetContent side="left" showCloseButton={false} aria-describedby={undefined} className="gap-0">
               <SheetTitle className="sr-only">Menu</SheetTitle>
-              <Sidebar onNavigate={() => setOpen(false)} />
+              <Sidebar onNavigate={() => setOpen(false)} onSearch={() => setSearching(true)} />
             </SheetContent>
           </Sheet>
           <span className="text-[15px] font-semibold tracking-tight">LLM Insight Expert</span>
           <Button variant="ghost" size="icon" aria-label="New chat" className="size-11" onClick={() => navigate(`/chat/${newId()}`)}><Plus /></Button>
         </header>
+        <TopBar />
         <main className="min-h-0 flex-1"><Outlet /></main>
       </div>
+      <CommandMenu open={searching} onOpenChange={setSearching} />
       <Toaster position="top-center" />
     </div>
   );

@@ -1,6 +1,8 @@
 import { ChevronRight } from 'lucide-react';
 import type { ChatResponse, ToolStep } from '@/lib/api';
+import { cn } from '@/lib/utils';
 import { SqlBlock } from './sql-block';
+import { Card } from './ui/card';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './ui/collapsible';
 
 const AGENTS: Record<string, string> = { sql_agent: 'SQL agent', analyst: 'Analyst', viz: 'Chart agent', viz_agent: 'Chart agent', profiler: 'Data profiler' };
@@ -62,7 +64,8 @@ export function Steps({ response: r }: { response: ChatResponse }) {
         <ChevronRight className="size-4 transition-transform group-data-[state=open]:rotate-90" aria-hidden />
         How I got this{summary && ` (${summary})`}
       </CollapsibleTrigger>
-      <CollapsibleContent className="mt-2 grid animate-fade gap-5 border-l-2 border-border pl-4 text-sm">
+      <CollapsibleContent className="animate-fade p-px pt-2">
+        <Card className="gap-5 px-(--card-spacing)">
         {agents.length > 0 && <Section title="Agents">{agents.join(' → ')}</Section>}
         {!!r.plan?.length && (
           <Section title={r.mode === 'deep' ? 'To-do list' : 'Plan'}>
@@ -84,11 +87,12 @@ export function Steps({ response: r }: { response: ChatResponse }) {
         )}
         {count > 0 && (
           <Section title="Steps">
-            <ol className="grid gap-1.5">
+            <ol>
               {r.trace.map((step, i) => (
-                <li key={i} className="flex min-w-0 gap-2.5">
-                  <span className="w-5 shrink-0 text-right text-muted-foreground tabular-nums">{i + 1}</span>
-                  <span className="min-w-0">
+                <li key={i} className="group/step relative flex min-w-0 gap-3 pb-3 last:pb-0">
+                  <span className="absolute top-6 bottom-0 left-3 w-px bg-border group-last/step:hidden" aria-hidden />
+                  <span className={cn('flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-medium tabular-nums', step.ok ? 'bg-muted text-muted-foreground' : 'bg-destructive-soft text-destructive')}>{i + 1}</span>
+                  <span className="min-w-0 pt-0.5">
                     {TOOLS[step.tool] ?? step.tool}
                     {!step.ok && <span className="text-destructive"> (failed, tried again)</span>}
                     {detail(step) && <span className="line-clamp-2 text-muted-foreground [overflow-wrap:anywhere]">{detail(step)}</span>}
@@ -98,6 +102,7 @@ export function Steps({ response: r }: { response: ChatResponse }) {
             </ol>
           </Section>
         )}
+        </Card>
       </CollapsibleContent>
     </Collapsible>
   );
