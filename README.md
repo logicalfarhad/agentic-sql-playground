@@ -1,4 +1,4 @@
-# Agentic Data Analyst Playground
+# Agentic SQL Playground
 
 A natural-language data analyst over the open-source **Pagila** database (a DVD-rental
 business), used as a hands-on playground for agentic AI patterns: tool calling, memory,

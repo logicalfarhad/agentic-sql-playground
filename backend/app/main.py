@@ -106,7 +106,7 @@ async def get_graph(request: Request):
     return request.app.state.graph
 
 
-app = FastAPI(title="Agentic Data Analyst Playground", lifespan=lifespan)
+app = FastAPI(title="Agentic SQL Playground", lifespan=lifespan)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=get_settings().cors_origins,
