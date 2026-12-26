@@ -1,13 +1,14 @@
-FROM node:21.5.0-alpine as builder
+FROM node:22-alpine AS builder
 WORKDIR /app
-COPY ./package.json ./
-RUN npm i
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY . .
 RUN npm run build
 
-FROM nginx:stable-alpine
+FROM nginx:1.27-alpine
 EXPOSE 80
 COPY --from=builder /app/build /usr/share/nginx/html
+COPY nginx.conf /etc/nginx/conf.d/default.conf
 
 
 # Copy .env file to container

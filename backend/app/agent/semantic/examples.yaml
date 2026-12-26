@@ -1,0 +1,39 @@
+# Seed few-shot examples (episodic memory). Loaded into the long-term store at startup;
+# question->SQL pairs the user marks as helpful are added to the same namespace.
+# The agent retrieves the most similar ones for each new question.
+- question: Which film categories earn the most revenue?
+  sql: |
+    SELECT c.name AS category, SUM(p.amount) AS revenue
+    FROM payment p
+    JOIN rental r ON r.rental_id = p.rental_id
+    JOIN inventory i ON i.inventory_id = r.inventory_id
+    JOIN film_category fc ON fc.film_id = i.film_id
+    JOIN category c ON c.category_id = fc.category_id
+    GROUP BY c.name
+    ORDER BY revenue DESC
+- question: How does monthly revenue develop?
+  sql: |
+    SELECT date_trunc('month', payment_date)::date AS month, SUM(amount) AS revenue
+    FROM payment
+    GROUP BY 1
+    ORDER BY 1
+- question: Where are our customers?
+  sql: |
+    SELECT co.country, COUNT(*) AS customers
+    FROM customer cu
+    JOIN address a ON a.address_id = cu.address_id
+    JOIN city ci ON ci.city_id = a.city_id
+    JOIN country co ON co.country_id = ci.country_id
+    GROUP BY co.country
+    ORDER BY customers DESC
+- question: Which actors appear in the most films?
+  sql: |
+    SELECT a.first_name || ' ' || a.last_name AS actor, COUNT(*) AS films
+    FROM actor a
+    JOIN film_actor fa ON fa.actor_id = a.actor_id
+    GROUP BY a.actor_id, actor
+    ORDER BY films DESC
+    LIMIT 10
+- question: How many rentals are still not returned?
+  sql: |
+    SELECT COUNT(*) AS outstanding_rentals FROM rental WHERE return_date IS NULL

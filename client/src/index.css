@@ -1,0 +1,156 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+@import 'shadcn/tailwind.css';
+@import '@fontsource-variable/instrument-sans';
+@import '@fontsource-variable/jetbrains-mono';
+
+/* index.html sets data-theme before the first paint; src/app.tsx keeps it up to date. */
+@custom-variant dark (&:is([data-theme='dark'], [data-theme='dark'] *));
+
+/* Every colour is a token, named as shadcn/ui expects. Components never use a literal colour,
+   so both themes stay in step and components added with `npx shadcn add` match. */
+:root {
+  color-scheme: light;
+  --radius: 0.5rem;
+  --background: #ffffff;
+  --foreground: #171c26;
+  --card: #ffffff;
+  --popover: #ffffff;
+  --primary: #2457d6;
+  --primary-foreground: #ffffff;
+  --primary-soft: #e9effd;
+  --secondary: #f1f3f6;
+  --muted: #f1f3f6;
+  --muted-foreground: #5a6374;
+  --accent: #f1f3f6;
+  --destructive: #b3261e;
+  --destructive-soft: #fbe9e7;
+  --warning: #80550a;
+  --warning-soft: #fbf1da;
+  --success: #12693f;
+  --border: #e3e6eb;
+  --input: #868e9c;
+  --ring: #2457d6;
+  --sidebar: #f8f9fb;
+  --chart-1: #2f6fdc;
+  --chart-2: #e08a00;
+  --chart-3: #00908a;
+  --chart-4: #7a5cf0;
+  --chart-5: #e0457b;
+  --chart-6: #5f8f1f;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+  --background: #10131a;
+  --foreground: #e6e9ef;
+  --card: #151922;
+  --popover: #1a1f2a;
+  --primary: #8fb0ff;
+  --primary-foreground: #0b1a3d;
+  --primary-soft: #1d2b4d;
+  --secondary: #212733;
+  --muted: #212733;
+  --muted-foreground: #9ba4b5;
+  --accent: #212733;
+  --destructive: #f2938c;
+  --destructive-soft: #3a1c1a;
+  --warning: #e8bd62;
+  --warning-soft: #33290f;
+  --success: #6fd3a0;
+  --border: #272d3a;
+  --input: #667085;
+  --ring: #8fb0ff;
+  --sidebar: #0c0f15;
+  --chart-1: #4f86e6;
+  --chart-2: #c98500;
+  --chart-3: #199e90;
+  --chart-4: #a874d8;
+  --chart-5: #e2557f;
+  --chart-6: #1f9db0;
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-black: #000; /* shadows and the backdrop only */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-popover: var(--popover);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-soft: var(--primary-soft);
+  --color-secondary: var(--secondary);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-destructive: var(--destructive);
+  --color-destructive-soft: var(--destructive-soft);
+  --color-warning: var(--warning);
+  --color-warning-soft: var(--warning-soft);
+  --color-success: var(--success);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-sidebar: var(--sidebar);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
+  --color-card-foreground: var(--foreground);
+  --color-popover-foreground: var(--foreground);
+  --color-secondary-foreground: var(--foreground);
+  --color-accent-foreground: var(--foreground);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --font-sans: 'Instrument Sans Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono Variable', ui-monospace, monospace;
+  --font-heading: var(--font-sans);
+  --animate-rise: rise 0.25s ease-out;
+  --animate-fade: fade 0.15s ease-out;
+}
+
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } }
+@keyframes fade { from { opacity: 0; } }
+
+@layer base {
+  * { border-color: var(--border); }
+  html, body, #root { height: 100%; }
+  body { background: var(--background); color: var(--foreground); font-family: var(--font-sans); -webkit-font-smoothing: antialiased; }
+  button:not(:disabled), [role='tab'], summary { cursor: pointer; }
+  :focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+  /* No ligatures: in SQL, >= and <> should look the way they are typed. */
+  .font-mono, code, pre { font-variant-ligatures: none; }
+  ::selection { background: var(--primary-soft); }
+
+  /* Finger-sized targets on touch screens, without editing the shadcn components. */
+  @media (pointer: coarse) {
+    [data-slot='button'], [data-slot='tooltip-trigger'], [data-slot='select-trigger'], [data-slot='toggle-group-item'], [data-slot='tabs-trigger'], [data-slot='collapsible-trigger'], [data-slot='dropdown-menu-item'], [data-slot='command-item'] { min-height: 2.75rem; }
+    [data-slot][data-size^='icon'], [data-slot='toggle-group-item'] { min-width: 2.75rem; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+
+/* Answers: the agents write markdown. */
+.markdown { line-height: 1.65; overflow-wrap: anywhere; }
+.markdown > * + * { margin-top: 0.75rem; }
+.markdown p { white-space: pre-wrap; }
+.markdown strong { font-weight: 600; }
+.markdown ul { list-style: disc; padding-left: 1.4rem; }
+.markdown ol { list-style: decimal; padding-left: 1.6rem; }
+.markdown li + li { margin-top: 0.25rem; }
+.markdown li::marker { color: var(--muted-foreground); }
+.markdown code { font-family: var(--font-mono); font-size: 0.875em; background: var(--muted); border-radius: 4px; padding: 0.1em 0.35em; }
+.markdown pre { font-family: var(--font-mono); font-size: 0.8125rem; background: var(--muted); border-radius: 8px; padding: 0.75rem; overflow-x: auto; }
+.markdown hr { border-color: var(--border); }
+.markdown-table { overflow-x: auto; }
+.markdown-table table { font-size: 0.875rem; font-variant-numeric: tabular-nums; }
+.markdown-table th { text-align: left; font-weight: 500; color: var(--muted-foreground); }
+.markdown-table :is(th, td) { padding: 0.35rem 1.5rem 0.35rem 0; border-bottom: 1px solid var(--border); overflow-wrap: normal; }

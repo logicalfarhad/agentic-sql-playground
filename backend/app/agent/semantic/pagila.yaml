@@ -1,0 +1,163 @@
+# Semantic layer for the Pagila dataset.
+#
+# The raw schema tells the agent *what exists*; this file tells it *what things mean*:
+# business descriptions, how tables join, what a metric is officially defined as and which
+# words users say for which columns. The agent reads it through the `describe_table` and
+# `lookup_glossary` tools (see app/agent/tools.py) instead of getting it all in the prompt.
+
+dataset:
+  name: Pagila
+  description: >
+    Operational database of a DVD-rental chain. Customers rent copies (inventory) of films
+    at stores; every rental can produce one or more payments. Data spans 2022-01 to 2026-07.
+  conventions:
+    - Money is in US dollars (numeric). Revenue always comes from payment.amount.
+    - Timestamps are timestamptz in UTC. Use date_trunc('month', payment_date) for monthly figures.
+    - payment is partitioned by month; always query the parent table `payment`, never payment_pYYYY_MM.
+    - Text comparisons on names/titles should be case-insensitive (ILIKE) - titles are stored in UPPER CASE.
+
+tables:
+  film:
+    description: The film catalogue (one row per title, not per physical copy).
+    columns:
+      film_id: Primary key.
+      title: Film title, stored in UPPER CASE.
+      description: Short plot summary.
+      release_year: Year the film was released.
+      language_id: Spoken language -> language.language_id.
+      rental_duration: Standard rental period in days.
+      rental_rate: Price in USD charged per rental period.
+      length: Running time in minutes.
+      replacement_cost: USD charged to the customer if the copy is lost or damaged.
+      rating: "MPAA age rating, enum mpaa_rating: G, PG, PG-13, R, NC-17."
+      special_features: "text[] of extras, e.g. {Trailers,Commentaries,'Deleted Scenes','Behind the Scenes'}. Filter with 'Trailers' = ANY(special_features)."
+      fulltext: tsvector for full-text search over title and description.
+      length_hours: Running time in hours (generated from length).
+  category:
+    description: Film genres (Action, Comedy, Sci-Fi, ...).
+    columns:
+      name: Genre name.
+  film_category:
+    description: Bridge table film <-> category. Each film has exactly one category.
+  actor:
+    description: Actors appearing in films.
+  film_actor:
+    description: Bridge table film <-> actor (many-to-many).
+  film_embedding:
+    description: pgvector embedding of each film's description (for similarity search, not for analytics).
+    columns:
+      embedding: "Vector. Similar films: ORDER BY embedding <=> (SELECT embedding FROM film_embedding WHERE film_id = X)."
+  language:
+    description: Languages a film can be in.
+  inventory:
+    description: Physical copies of films held by a store. One film has many inventory rows.
+  rental:
+    description: One row each time a customer rents one inventory copy.
+    columns:
+      rental_date: When the copy was rented out.
+      return_date: When it was returned; NULL means not yet returned (outstanding).
+      staff_id: Staff member who processed the rental.
+  payment:
+    description: Payments made by customers for rentals (partitioned by month).
+    columns:
+      amount: Amount paid in USD.
+      payment_date: When the payment was made.
+      rental_id: The rental this payment is for.
+  customer:
+    description: Customers registered at a home store.
+    columns:
+      store_id: The customer's home store.
+      email: Customer email (personal data - only show when explicitly asked).
+      active: "1 = active customer, 0 = inactive. Prefer this over activebool."
+      activebool: Legacy boolean flag; may disagree with `active`.
+      create_date: Date the customer signed up.
+  staff:
+    description: Employees. Each works at one store. (password and picture are not readable.)
+  store:
+    description: Rental stores. Each has a manager (staff) and an address.
+  address:
+    description: Postal addresses for customers, staff and stores.
+    columns:
+      district: Region / state / province.
+  city:
+    description: Cities. Join address -> city -> country for geography.
+  country:
+    description: Countries.
+
+# How to get from one table to another. The agent uses these instead of guessing joins.
+joins:
+  - film.film_id = inventory.film_id
+  - inventory.inventory_id = rental.inventory_id
+  - rental.rental_id = payment.rental_id
+  - rental.customer_id = customer.customer_id
+  - payment.customer_id = customer.customer_id
+  - film.film_id = film_category.film_id
+  - film_category.category_id = category.category_id
+  - film.film_id = film_actor.film_id
+  - film_actor.actor_id = actor.actor_id
+  - film.language_id = language.language_id
+  - customer.address_id = address.address_id
+  - store.address_id = address.address_id
+  - staff.address_id = address.address_id
+  - address.city_id = city.city_id
+  - city.country_id = country.country_id
+  - customer.store_id = store.store_id
+  - inventory.store_id = store.store_id
+  - staff.store_id = store.store_id
+
+# Official business definitions. If a user asks for one of these, use exactly this logic.
+metrics:
+  revenue:
+    synonyms: [sales, income, turnover, earnings]
+    definition: SUM(payment.amount)
+    note: >
+      Revenue per film, category or store follows the rented copy: payment -> rental ->
+      inventory -> film/store. A store's revenue is GROUP BY inventory.store_id - not the
+      customer's home store (customer.store_id) and not the cashier's (staff.store_id).
+      Most rows in store are not in business: only stores in inventory have revenue.
+      Revenue per year: GROUP BY EXTRACT(YEAR FROM payment_date), so the year is a number.
+      Revenue per month: GROUP BY date_trunc('month', payment_date).
+  rental_count:
+    synonyms: [rentals, number of rentals, times rented, popularity]
+    definition: COUNT(rental.rental_id)
+  active_customers:
+    synonyms: [active users, customer base]
+    definition: COUNT(*) FROM customer WHERE active = 1
+  average_rental_duration_days:
+    synonyms: [how long people keep films, rental length]
+    definition: AVG(EXTRACT(EPOCH FROM (rental.return_date - rental.rental_date)) / 86400) WHERE return_date IS NOT NULL
+  outstanding_rentals:
+    synonyms: [not returned, overdue, open rentals]
+    definition: COUNT(*) FROM rental WHERE return_date IS NULL
+  customer_lifetime_value:
+    # Not "best customers": by revenue or by rentals? The agent asks the user.
+    synonyms: [clv, ltv, top customers]
+    definition: SUM(payment.amount) GROUP BY payment.customer_id
+
+# Words users say -> where that lives in the schema.
+synonyms:
+  movie: film
+  movies: film
+  dvd: inventory
+  copy: inventory
+  copies: inventory
+  genre: category
+  genres: category
+  employee: staff
+  employees: staff
+  shop: store
+  location: "address -> city -> country"
+  where: "address -> city -> country"
+  age rating: film.rating
+  price: film.rental_rate
+
+# Columns whose *values* users mention by name ("Germany", "Sci-Fi", "ACADEMY DINOSAUR").
+# The find_values tool fuzzy-matches user words against these so filters use exact spellings.
+# (Customer/staff names are deliberately not linkable: personal data.)
+linkable_columns:
+  country.country: country
+  city.city: city
+  category.name: name
+  language.name: name
+  film.title: title
+  actor.name: "first_name || ' ' || last_name"

@@ -14,7 +14,6 @@ yarn.lock
 
 # Docker related
 docker-compose.override.yml
-.dockerignore
 client/node_modules/
 server/node_modules/
 client/build/
@@ -25,3 +24,20 @@ server/build/
 .DS_Store
 Thumbs.db
 
+
+# Secrets - only *.env.example files are committed
+.env
+*.env
+!.env.example
+!*.env.example
+
+# Python
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+
+# Eval datasets (downloaded, not committed)
+/data/
+/backend/evals/results/
+/backend/.cache/
