@@ -533,9 +533,12 @@ case (3.2 points) is noise:
 | SQL agent, feedback with totals‡ | 90.0 % | 74.1 % | 3/4 | 17 % | 4.5 | 12.0k | 6.3 / 10.4 s |
 | Plan-and-execute, feedback with totals‡ | 93.3 % | 70.4 % | **4/4** | 10 % | 6.1 | 13.5k | 8.0 / 18.3 s |
 | Deep agent, feedback with totals‡ | 90.0 % | 81.5 % | 3/4 | 7 % | 6.8 | 17.0k | 9.7 / 21.0 s |
-| **SQL agent, glossary first**§ (current) | 93.3 % | 74.1 % | 3/4 | 13 % | 4.3 | 11.6k | 6.3 / 10.9 s |
-| **Plan-and-execute, glossary first**§ (current) | **96.7 %** | 70.4 % | **4/4** | 13 % | 5.9 | 13.0k | 7.6 / 13.1 s |
-| **Deep agent, glossary first**§ (current) | 90.0 % | 77.8 % | 3/4 | 7 % | 6.4 | 15.9k | 8.6 / 19.2 s |
+| SQL agent, glossary first§ | 93.3 % | 74.1 % | 3/4 | 13 % | 4.3 | 11.6k | 6.3 / 10.9 s |
+| Plan-and-execute, glossary first§ | 96.7 % | 70.4 % | **4/4** | 13 % | 5.9 | 13.0k | 7.6 / 13.1 s |
+| Deep agent, glossary first§ | 90.0 % | 77.8 % | 3/4 | 7 % | 6.4 | 15.9k | 8.6 / 19.2 s |
+| **SQL agent, year rule** (current) | 96.7 % | 77.8 % | 3/4 | 7 % | 4.3 | 11.4k | 6.6 / 11.4 s |
+| **Plan-and-execute, year rule** (current) | **100 %** | 74.1 % | **4/4** | 7 % | 5.8 | 12.6k | 7.5 / 12.9 s |
+| **Deep agent, year rule** (current) | 93.3 % | 85.2 % | 3/4 | 10 % | 6.7 | 17.0k | 8.8 / 18.8 s |
 
 \* Before the number-check fixes described below. EX relaxed is lower than Phase 7's 91.7 % because
 the four new compound questions are scored by `contains`, not by rows. The supervisor's routing
@@ -591,6 +594,13 @@ What reading the cases showed:
   in `list_tables` that most stores are not in business. With it, the deep agent often listed
   the 42 never-rented films instead of counting them (the old code passed 9 of 9 runs). The
   note now sits in the definition of revenue, read only when needed: 6 of 6 pass again.
+- **The same happened with the year rule.** "Revenue per year" failed whenever the model wrote
+  `date_trunc('year', ...)`: right amounts, but `2022-01-01` instead of `2022`. A general
+  convention ("return the year as a number") fixed it and broke monthly revenue in 6 of 6 runs.
+  In the definition of revenue, next to a line for months, both pass. It covers revenue only.
+  Still failing: 2025 rentals and revenue in one question (SQL and deep agent join the two
+  tables and get the revenue wrong), and the deep agent sometimes runs a query before it
+  refuses a delete. One full run per design, so a difference of one case is noise.
 - **Self-critique with the same 9B model hurts.** The LLM critic flagged 87 % of answers,
   most often for `LIMIT 5000`, a limit the *harness* appends to every query, not the
   model. It "fixed" three correct answers into wrong ones. One of them: it rejected the correct
@@ -609,7 +619,8 @@ What reading the cases showed:
   7 of 8. The pass count went from 27 to 28, which is noise. A first version of the fix split "which
   three countries have the most customers" into three steps and got it wrong; one top-N example
   in the prompt stopped that. Two cases still failed: store revenue (credited to the staff member's
-  store, without the glossary; since fixed, see "Look terms up") and revenue per year (years returned as timestamps, not as numbers).
+  store, without the glossary; since fixed, see "Look terms up") and revenue per year (years returned as timestamps,
+  not as numbers; also fixed since).
   Compound questions are still the reason to use it: a simple one pays for an extra planning call.
 - **The deep agent is the most accurate and the most expensive:** best pass rate (93.5 %), with
   50 % more model calls and 46 % more tokens than the SQL agent, at p50 9 s. It

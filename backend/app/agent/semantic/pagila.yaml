@@ -115,6 +115,8 @@ metrics:
       inventory -> film/store. A store's revenue is GROUP BY inventory.store_id - not the
       customer's home store (customer.store_id) and not the cashier's (staff.store_id).
       Most rows in store are not in business: only stores in inventory have revenue.
+      Revenue per year: GROUP BY EXTRACT(YEAR FROM payment_date), so the year is a number.
+      Revenue per month: GROUP BY date_trunc('month', payment_date).
   rental_count:
     synonyms: [rentals, number of rentals, times rented, popularity]
     definition: COUNT(rental.rental_id)
