@@ -49,8 +49,8 @@ export function Result({ response, hiddenRows, title }: { response: ChatResponse
           ))}
         </TabsList>
         <div className="flex items-center gap-2">
-        {rows.length > 1 && <span className="text-right text-xs text-muted-foreground">{(response.plan?.filter((p) => p.sql).length ?? 0) > 1 && 'Last part of the question, '}{(rows.length + (hiddenRows ?? 0)).toLocaleString('en-US')} rows</span>}
-        {rows.length > 0 && <ExportMenu rows={rows} hiddenRows={hiddenRows} title={title} chart={tab === 'chart' ? card : null} />}
+        {rows.length > 1 && <span className="text-right text-xs text-muted-foreground">{(response.plan?.filter((p) => p.sql).length ?? 0) > 1 && 'Last part of the question, '}{response.truncated && 'First '}{(rows.length + (hiddenRows ?? 0)).toLocaleString('en-US')} rows</span>}
+        {rows.length > 0 && <ExportMenu rows={rows} hiddenRows={hiddenRows} truncated={response.truncated} title={title} chart={tab === 'chart' ? card : null} />}
         </div>
       </div>
       <TabsContent value="chart">
@@ -62,7 +62,7 @@ export function Result({ response, hiddenRows, title }: { response: ChatResponse
             <div className="text-sm text-muted-foreground">{humanize(columns[0])}</div>
             <div className="text-3xl font-semibold tracking-tight">{formatCell(rows[0][columns[0]], columns[0])}</div>
           </div>
-        ) : rows.length > 0 && <ResultTable rows={rows} hiddenRows={hiddenRows} />}
+        ) : rows.length > 0 && <ResultTable rows={rows} hiddenRows={hiddenRows} truncated={response.truncated} />}
       </TabsContent>
       {response.sql && <TabsContent value="sql"><SqlBlock sql={response.sql} /></TabsContent>}
     </Tabs>

@@ -1,9 +1,11 @@
 """Graph control-flow tests with a scripted LLM against the real Pagila database."""
 
+import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from app.agent import graph as graph_module
 from app.agent.graph import AgentContext, graph
+from app.agent.tools import execute_query
 from tests.conftest import tool_call
 
 
@@ -66,3 +68,28 @@ async def test_nudges_model_that_writes_sql_instead_of_running_it(make_model):
     assert "did not execute it" in result["messages"][2].content
     assert result["rows"] == [{"n": 16}]
     assert result["messages"][-1].text == "There are 16 categories."
+
+
+@pytest.mark.parametrize(
+    ("sql", "rows", "truncated"),
+    [
+        ("SELECT film_id FROM film ORDER BY 1", 200, True),
+        ("SELECT film_id FROM film ORDER BY 1 LIMIT 5000", 200, True),
+        ("SELECT film_id FROM film WHERE film_id <= 200", 200, False),  # exactly the cap
+        ("SELECT film_id FROM film ORDER BY 1 LIMIT 10", 10, False),  # a top 10 is complete
+        ("SELECT film_id FROM film ORDER BY 1 LIMIT 200 OFFSET 900", 100, False),
+    ],
+)
+def test_execute_query_says_when_the_row_cap_cut_the_result(sql, rows, truncated):
+    result = execute_query(sql)
+    assert (len(result["rows"]), result["truncated"]) == (rows, truncated)
+    assert "201" not in result["sql"]  # the probe for one more row is not shown
+
+
+async def test_a_cut_result_reaches_the_model_and_the_state(make_model):
+    model = make_model(
+        [tool_call("run_sql", {"sql": "SELECT film_id FROM film"}, "c1"), AIMessage("Films.")]
+    )
+    result = await run(model, "List all films")
+    assert result["truncated"] is True and len(result["rows"]) == 200
+    assert "200 is a display limit, NOT the total" in result["messages"][2].content

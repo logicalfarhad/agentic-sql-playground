@@ -117,3 +117,23 @@ def validate_sql(sql: str, *, max_rows: int) -> str:
         tree = tree.limit(max_rows)
 
     return tree.sql(dialect="postgres")
+
+
+def probe_sql(safe_sql: str, *, max_rows: int) -> str:
+    """The query to run for a validated one: asks for one row more if it is limited to the cap.
+
+    Whether that extra row comes back tells a complete result from one that was cut off.
+    """
+    tree = sqlglot.parse_one(safe_sql, read="postgres")
+    if _row_limit(tree) != max_rows:
+        return safe_sql
+    tree.set("limit", None)
+    return tree.limit(max_rows + 1).sql(dialect="postgres")
+
+
+def same_but_limit(sql: str, other: str) -> bool:
+    """True if two validated queries differ at most in their row limit."""
+    trees = [sqlglot.parse_one(q, read="postgres") for q in (sql, other)]
+    for tree in trees:
+        tree.set("limit", None)
+    return trees[0] == trees[1]

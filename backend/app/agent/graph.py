@@ -61,6 +61,7 @@ from app.agent.llm import get_chat_model, resolve_model_id
 from app.agent.memory import EXAMPLES_NS, facts_ns, user_examples_ns
 from app.agent.reflection import check, critique, with_note
 from app.agent.semantic import load_semantic_layer, metrics_in
+from app.agent.sql_guard import same_but_limit
 from app.agent.toolset import Toolset, local_toolset
 from app.config import get_settings
 from app.tracing import traced_tool_call
@@ -105,6 +106,7 @@ class AgentState(MessagesState):
     question: str
     sql: str | None
     rows: list[dict] | None
+    truncated: bool  # the row cap cut `rows`
     llm_calls: int
     # Filled by `recall` from long-term memory.
     examples: list[dict]
@@ -344,7 +346,16 @@ def record_results(state: AgentState) -> dict:
         if not isinstance(msg, ToolMessage):
             break  # only look at the tool messages from the step that just ran
         if msg.name == "run_sql" and msg.artifact:
-            update = {"sql": msg.artifact["sql"], "rows": msg.artifact["rows"]}
+            update = {k: msg.artifact[k] for k in ("sql", "rows", "truncated")}
+            # A retry after a failed check sometimes repeats the query with a small LIMIT of
+            # its own. The user keeps the fuller table.
+            if (
+                state.get("reflections")
+                and state.get("truncated")
+                and len(update["rows"]) < len(state["rows"])
+                and same_but_limit(update["sql"], state["sql"])
+            ):
+                update = {}
             break
     return update
 
@@ -503,6 +514,7 @@ def new_turn(question: str) -> dict:
         "question": question,
         "sql": None,
         "rows": None,
+        "truncated": False,
         "llm_calls": 0,
         "schema_hint": "",
         "reflections": 0,

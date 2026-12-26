@@ -7,8 +7,8 @@ import { chartToPng, download, fileName, toCsv, toTsv } from '@/lib/export';
 import { Button } from './ui/button';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuTrigger } from './ui/dropdown-menu';
 
-export function ExportMenu({ rows, hiddenRows = 0, title, chart }:
-  { rows: Row[]; hiddenRows?: number; title: string; chart: RefObject<HTMLElement | null> | null }) {
+export function ExportMenu({ rows, hiddenRows = 0, truncated, title, chart }:
+  { rows: Row[]; hiddenRows?: number; truncated?: boolean; title: string; chart: RefObject<HTMLElement | null> | null }) {
   const saveChart = async () => {
     try {
       const figure = chart?.current?.querySelector('figure');
@@ -27,6 +27,11 @@ export function ExportMenu({ rows, hiddenRows = 0, title, chart }:
         {hiddenRows > 0 && (
           <DropdownMenuLabel className="font-normal text-muted-foreground">
             Only the first {rows.length} of {(rows.length + hiddenRows).toLocaleString('en-US')} rows are still saved here. Ask again to export all of them.
+          </DropdownMenuLabel>
+        )}
+        {truncated && !hiddenRows && (
+          <DropdownMenuLabel className="font-normal text-muted-foreground">
+            Only the first {rows.length} rows. The full result has more: ask a narrower question to get all of them.
           </DropdownMenuLabel>
         )}
         {/* The byte order mark makes Excel read the file as UTF-8. */}

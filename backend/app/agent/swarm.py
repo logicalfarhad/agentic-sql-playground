@@ -189,10 +189,11 @@ def swarm_result(state: dict) -> dict:
     messages = state["messages"]
     turn = messages[turn_start(messages) :]
     tool_msgs = [m for m in turn if isinstance(m, ToolMessage)]
-    sql, rows = None, None
+    sql, rows, truncated = None, None, False
     for m in tool_msgs:
         if m.name == "run_sql" and m.artifact:
             sql, rows = m.artifact["sql"], m.artifact["rows"]
+            truncated = m.artifact.get("truncated", False)  # older threads lack it
     if rows is None:
         profiles = [m.artifact for m in tool_msgs if m.name == "profile_table" and m.artifact]
         rows = profiles[-1] if profiles else None
@@ -207,6 +208,7 @@ def swarm_result(state: dict) -> dict:
         "answer": messages[-1].text,
         "sql": sql,
         "rows": rows,
+        "truncated": truncated,
         "trace": tool_trace(messages),
         "route": [started_with, *handoffs],
         "chart": chart.model_dump() if chart else None,

@@ -89,6 +89,7 @@ class DeepState(AgentState):
     question: str
     sql: str | None
     rows: list[dict] | None
+    truncated: bool  # the row cap cut `rows`
     trace: Annotated[list[dict], add_or_reset]
 
 
@@ -186,10 +187,11 @@ def make_task_tool(sql_graph):
                 return _reply(
                     runtime, f"ERROR: give an existing result file. Files: {sorted(files)}"
                 )
-            rows = json.loads(files[file])["rows"]
+            data = json.loads(files[file])
+            rows = data["rows"]
             ctx = runtime.context
             rows = _with_numbers(rows)
-            stats = _to_json(summarize_rows(rows))
+            stats = _to_json(summarize_rows(rows, truncated=data.get("truncated", False)))
             messages = [
                 SystemMessage(ANALYST_PROMPT),
                 HumanMessage(
@@ -206,16 +208,34 @@ def make_task_tool(sql_graph):
         )
         answer = result["messages"][-1].text
         sql, rows = result.get("sql"), result.get("rows")
+        truncated = result.get("truncated", False)
         update = {"trace": tool_trace(result["messages"])}
         if rows is None:
             return _reply(runtime, f"{answer}\n(No query result.)", **update)
         name = f"result_{sum(f.startswith('result_') for f in files) + 1}.json"
         content = json.dumps(
-            {"question": description, "sql": sql, "rows": rows[:FILE_ROWS]}, default=str
+            {
+                "question": description,
+                "sql": sql,
+                "rows": rows[:FILE_ROWS],
+                "truncated": truncated or len(rows) > FILE_ROWS,
+            },
+            default=str,
         )
         columns = list(rows[0]) if rows else []
-        report = f"{answer}\n\n{len(rows)} rows saved to {name} (columns: {', '.join(columns)})."
-        return _reply(runtime, report, files={name: content}, sql=sql, rows=rows, **update)
+        cut = "The first " if truncated else ""
+        report = (
+            f"{answer}\n\n{cut}{len(rows)} rows saved to {name} (columns: {', '.join(columns)})."
+        )
+        return _reply(
+            runtime,
+            report,
+            files={name: content},
+            sql=sql,
+            rows=rows,
+            truncated=truncated,
+            **update,
+        )
 
     return task
 
@@ -301,6 +321,7 @@ def new_turn(question: str) -> dict:
         "question": question,
         "sql": None,
         "rows": None,
+        "truncated": False,
         "trace": None,
         "todos": [],
     }

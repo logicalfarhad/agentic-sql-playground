@@ -33,7 +33,7 @@ from pydantic import Field
 from app.agent.context import AgentContext
 from app.agent.memory import facts_ns
 from app.agent.semantic import joins_for, load_semantic_layer, search_glossary, table_info
-from app.agent.sql_guard import UnsafeSQLError, validate_sql
+from app.agent.sql_guard import UnsafeSQLError, probe_sql, validate_sql
 from app.config import get_settings
 from app.db import list_foreign_keys, list_schema, run_readonly
 
@@ -256,12 +256,12 @@ def execute_query(sql: str) -> dict:
     max_rows = get_settings().max_result_rows
     try:
         safe_sql = validate_sql(sql, max_rows=max_rows)
-        rows = run_readonly(safe_sql, max_rows=max_rows)
+        rows = run_readonly(probe_sql(safe_sql, max_rows=max_rows), max_rows=max_rows + 1)
     except UnsafeSQLError as e:
         raise QueryError(f"ERROR (query rejected before execution): {e}") from e
     except DB_ERRORS as e:
         raise QueryError(_db_error(e)) from e
-    return {"sql": safe_sql, "rows": rows}
+    return {"sql": safe_sql, "rows": rows[:max_rows], "truncated": len(rows) > max_rows}
 
 
 # How run_sql reaches the database: in-process (below) or through the MCP server
@@ -337,12 +337,22 @@ def make_run_sql(explain: Explain, execute: Execute) -> BaseTool:
         except QueryError as e:
             return (f"The user's edited query failed. {e}" if user_edited else str(e)), None
 
-        rows = result["rows"]
+        rows, truncated = result["rows"], result.get("truncated", False)
         preview = rows[:PREVIEW_ROWS]
         more = f" (showing first {PREVIEW_ROWS})" if len(rows) > PREVIEW_ROWS else ""
         edited = " (the user edited the query; this is the edited result)" if user_edited else ""
-        content = f"{len(rows)} row(s){more}{edited}:\n{_to_json(preview)}"
-        return content, {"sql": result["sql"], "rows": rows}
+        # Without this the model takes the cap for the total ("the database has 200 films").
+        count = (
+            f"Only the first {len(rows)} rows came back; the full result has more. {len(rows)} is "
+            "a display limit, NOT the total: never report it as a count. The user already sees "
+            "these rows as a table, so do not list them again with another query: answer now and "
+            "say that only the first rows are shown. Query again only if the question needs a "
+            "total (COUNT, SUM). First rows"
+            if truncated
+            else f"{len(rows)} row(s)"
+        )
+        content = f"{count}{more}{edited}:\n{_to_json(preview)}"
+        return content, {"sql": result["sql"], "rows": rows, "truncated": truncated}
 
     return run_sql
 

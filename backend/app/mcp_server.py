@@ -83,6 +83,7 @@ class QueryPlan(BaseModel):
 class QueryResult(BaseModel):
     sql: str = Field(description="The SQL that ran")
     row_count: int
+    truncated: bool = Field(description="True if the row cap cut the result: there are more rows")
     rows: list[dict[str, Any]]
 
 
@@ -110,7 +111,9 @@ async def run_sql(sql: str) -> QueryResult:
     except QueryError as e:
         raise ToolError(str(e)) from e
     rows = json_rows(result["rows"])
-    return QueryResult(sql=result["sql"], row_count=len(rows), rows=rows)
+    return QueryResult(
+        sql=result["sql"], row_count=len(rows), truncated=result["truncated"], rows=rows
+    )
 
 
 @mcp.resource("pagila://schema", mime_type="application/json")

@@ -107,6 +107,7 @@ class SupervisorState(MessagesState):
     route: list[str]  # workers called this turn, in order
     sql: str | None
     rows: list[dict] | None
+    truncated: bool  # the row cap cut `rows`
     trace: list[dict]
     examples: list[dict]
     answer: str | None
@@ -122,7 +123,7 @@ def _status(state: SupervisorState) -> str:
             f"Latest question: {state['question']}",
             f"Specialists already called this turn: {', '.join(done) or 'none'}",
             (
-                f"Current result: {len(rows)} rows, columns {list(rows[0])}"
+                f"Current result: {len(rows)} rows{' (cut off)' if state.get('truncated') else ''}, columns {list(rows[0])}"
                 if rows
                 else "Current result: no rows yet"
             ),
@@ -204,6 +205,7 @@ def new_turn(question: str) -> dict:
         "route": [],
         "sql": None,
         "rows": None,
+        "truncated": False,
         "trace": [],
         "examples": [],
         "answer": None,

@@ -12,7 +12,7 @@ const PAGE = 10;
 const compare = (a: Cell, b: Cell) =>
   typeof a === 'number' && typeof b === 'number' ? a - b : String(a).localeCompare(String(b), 'en', { numeric: true });
 
-export function ResultTable({ rows, hiddenRows = 0 }: { rows: Row[]; hiddenRows?: number }) {
+export function ResultTable({ rows, hiddenRows = 0, truncated }: { rows: Row[]; hiddenRows?: number; truncated?: boolean }) {
   const [sort, setSort] = useState<{ column: string; dir: 1 | -1 } | null>(null);
   const [query, setQuery] = useState('');
   const [page, setPage] = useState(0);
@@ -86,6 +86,7 @@ export function ResultTable({ rows, hiddenRows = 0 }: { rows: Row[]; hiddenRows?
           <span>
             {shown.length ? `${current * PAGE + 1}–${Math.min(shown.length, (current + 1) * PAGE)} of ${shown.length} rows` : '0 rows'}
             {hiddenRows > 0 && ` (${hiddenRows.toLocaleString('en-US')} more not saved; ask again to load them)`}
+            {truncated && !hiddenRows && ' (the full result has more)'}
           </span>
           {pages > 1 && (
             <span className="flex">

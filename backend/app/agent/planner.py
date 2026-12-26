@@ -90,6 +90,7 @@ class PlannerState(MessagesState):
     steps: Annotated[list[dict], collect_steps]
     sql: str | None
     rows: list[dict] | None
+    truncated: bool  # the row cap cut `rows`
     trace: list[dict]
     answer: str | None
 
@@ -164,6 +165,7 @@ def make_step(sql_graph):
                     "answer": result["messages"][-1].text,
                     "sql": result.get("sql"),
                     "rows": result.get("rows"),
+                    "truncated": result.get("truncated", False),
                     "trace": tool_trace(result["messages"]),
                 }
             ]
@@ -202,6 +204,7 @@ async def synthesize(state: PlannerState, runtime: Runtime[AgentContext]) -> dic
         # the plan, so nothing is hidden.
         "sql": last["sql"],
         "rows": last["rows"],
+        "truncated": last.get("truncated", False),
         "trace": [*(t for s in steps for t in s["trace"]), *reviews],
     }
 
@@ -231,6 +234,7 @@ def new_turn(question: str) -> dict:
         "steps": None,
         "sql": None,
         "rows": None,
+        "truncated": False,
         "trace": [],
         "answer": None,
     }

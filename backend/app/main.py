@@ -184,6 +184,7 @@ class ChatResponse(BaseModel):
     # `query` / `queryResult` keep the shape the React chat page already renders.
     query: str  # the agent's natural-language answer
     queryResult: list[dict] | Literal[False]
+    truncated: bool = False  # the row cap cut queryResult: the full result has more rows
     sql: str | None = None  # last successful query, so the user can verify the answer
     trace: list[ToolStep] = []  # which tools the agent called, in order
     examples: list[str] = []  # few-shot examples recalled from long-term memory
@@ -287,6 +288,7 @@ async def _run(graph_input, *, req, label, model, graph, config, thread_id) -> C
     return ChatResponse(
         query=result.get("answer") or result["messages"][-1].text,
         queryResult=[{k: _jsonable(v) for k, v in r.items()} for r in rows] if rows else False,
+        truncated=bool(rows) and bool(result.get("truncated")),
         sql=result.get("sql"),
         trace=result.get("trace", []),
         examples=[e["question"] for e in result.get("examples", [])],

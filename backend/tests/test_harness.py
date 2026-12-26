@@ -146,6 +146,26 @@ async def test_reflection_sends_a_wrong_answer_back_once(make_model):
     assert "1,780" in steps[1]["args"]["problem"]
 
 
+@pytest.mark.parametrize(
+    ("retry", "rows"),
+    [
+        ("SELECT film_id, title FROM film ORDER BY 1 LIMIT 20", 200),  # only a smaller limit
+        ("SELECT film_id, title FROM film WHERE rating = 'G' ORDER BY 1 LIMIT 20", 20),
+    ],
+)
+async def test_a_retry_does_not_shrink_the_table(make_model, retry, rows):
+    model = make_model(
+        [
+            tool_call("run_sql", {"sql": "SELECT film_id, title FROM film ORDER BY 1"}, "c1"),
+            AIMessage("There are 1,780 films."),  # a number no result shows
+            tool_call("run_sql", {"sql": retry}, "c2"),
+            AIMessage("Here are the films."),
+        ]
+    )
+    result = await ask(build_graph(), new_turn("List the films"), model)
+    assert len(result["rows"]) == rows and result["truncated"] is (rows == 200)
+
+
 def test_check_accepts_numbers_from_earlier_results_of_the_turn():
     stores = [{"store_id": 1, "customers": 526}, {"store_id": 2, "customers": 473}]
     answer = "Of the 500 stores, store 1 has 526 customers and store 2 has 473."

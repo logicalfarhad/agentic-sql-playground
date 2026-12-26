@@ -82,6 +82,7 @@ def make_sql_agent(sql_graph):
             ],
             "sql": result.get("sql"),
             "rows": result.get("rows"),
+            "truncated": result.get("truncated", False),
             "examples": result.get("examples", []),
             "trace": state.get("trace", []) + tool_trace(result["messages"]),
             "answer": answer,
@@ -100,7 +101,7 @@ def _is_number(v) -> bool:
     return isinstance(v, int | float | Decimal) and not isinstance(v, bool)
 
 
-def summarize_rows(rows: list[dict], max_rows: int = 30) -> dict:
+def summarize_rows(rows: list[dict], max_rows: int = 30, *, truncated: bool = False) -> dict:
     """Deterministic statistics the analyst LLM may quote - it must not compute its own."""
     if not rows:
         return {"row_count": 0}
@@ -130,7 +131,12 @@ def summarize_rows(rows: list[dict], max_rows: int = 30) -> dict:
         if len(values) >= 2 and values[0]:
             s["first_to_last_change_pct"] = round(100 * (values[-1] - values[0]) / values[0], 1)
         stats[c] = s
+    note = {
+        "note": f"Only the first {len(rows)} rows of a larger result: every statistic covers "
+        "these rows, not all the data. Say so."
+    }
     return {
+        **(note if truncated else {}),
         "row_count": len(rows),
         "label_column": label,
         "numeric_columns": stats,
@@ -147,7 +153,7 @@ Write 3-6 sentences, no tables, no SQL. Reply in English."""
 async def analyst(state: dict, runtime: Runtime[AgentContext]) -> dict:
     ctx = runtime.context
     rows = state.get("rows") or []
-    stats = _to_json(summarize_rows(rows))
+    stats = _to_json(summarize_rows(rows, truncated=state.get("truncated", False)))
     messages = [
         SystemMessage(ANALYST_PROMPT),
         HumanMessage(
@@ -396,6 +402,7 @@ def make_profiler(list_tables_tool):
         }
         if profiles:
             update["rows"] = profiles[-1]  # shown as the result table in the UI
+            update["truncated"] = False
         return update
 
     return profiler

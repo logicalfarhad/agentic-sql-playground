@@ -156,3 +156,12 @@ test('Ctrl+K finds a table and opens it', async () => {
   expect(await screen.findByRole('heading', { name: 'store' })).toBeInTheDocument();
   expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
 });
+
+test('a result cut by the row cap says so, also in the export menu', async () => {
+  replies['/api/chat'] = { body: { ...base, truncated: true } };
+  render(<App />);
+  await ask('List all films');
+  expect(await screen.findByText('First 2 rows')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Export' }));
+  expect(await screen.findByText(/Only the first 2 rows/)).toBeInTheDocument();
+});

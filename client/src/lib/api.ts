@@ -17,6 +17,7 @@ export type Interrupt = { id: string } & (
 export type ChatResponse = {
   query: string;
   queryResult: Row[] | false;
+  truncated?: boolean; // the backend's row cap cut queryResult; missing in older saved chats
   sql: string | null;
   trace: ToolStep[];
   examples: string[];
