@@ -83,13 +83,20 @@ def add_or_reset(old: list | None, new: list | None) -> list:
     return [] if new is None else [*(old or []), *new]
 
 
+def keep_last(old, new):
+    """Several `task` calls in one step each report a result; the last one is shown."""
+    return new
+
+
 class DeepState(AgentState):
     files: Annotated[dict[str, str], merge_files]  # kept across turns: follow-ups reuse them
     # Per-turn fields (reset by new_turn), the same names the API reads for every design.
     question: str
-    sql: str | None
-    rows: list[dict] | None
-    truncated: bool  # the row cap cut `rows`
+    # The model may delegate several questions in one step; those tools run in parallel, and
+    # without a reducer LangGraph rejects two writes to the same key.
+    sql: Annotated[str | None, keep_last]
+    rows: Annotated[list[dict] | None, keep_last]
+    truncated: Annotated[bool, keep_last]  # the row cap cut `rows`
     trace: Annotated[list[dict], add_or_reset]
 
 
@@ -164,6 +171,19 @@ def saved_results(state: dict) -> list[list[dict]]:
     return [*results, state["rows"]] if state.get("rows") else results
 
 
+_RESULT_FILE = re.compile(r"result_(\d+)\.json")
+
+
+def result_file(state: dict, tool_call_id: str) -> str:
+    """The file for this call's rows: the next free number, plus its place among the step's
+    `task` calls. Parallel calls all see the same files, so counting files isn't enough."""
+    used = [int(m.group(1)) for f in state.get("files") or {} if (m := _RESULT_FILE.fullmatch(f))]
+    calls = getattr(state["messages"][-1], "tool_calls", [])
+    ids = [c["id"] for c in calls if c["name"] == "task"]
+    place = ids.index(tool_call_id) if tool_call_id in ids else 0
+    return f"result_{max(used, default=0) + 1 + place}.json"
+
+
 def make_task_tool(sql_graph):
     @tool
     async def task(
@@ -212,7 +232,7 @@ def make_task_tool(sql_graph):
         update = {"trace": tool_trace(result["messages"])}
         if rows is None:
             return _reply(runtime, f"{answer}\n(No query result.)", **update)
-        name = f"result_{sum(f.startswith('result_') for f in files) + 1}.json"
+        name = result_file(runtime.state, runtime.tool_call_id)
         content = json.dumps(
             {
                 "question": description,

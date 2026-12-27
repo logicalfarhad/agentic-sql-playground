@@ -13,7 +13,7 @@ from langgraph.store.memory import InMemoryStore
 from app.agent import graph as sql_graph
 from app.agent.cache import SQLiteLLMCache, cache_hit, literals, same_literals
 from app.agent.context import AgentContext
-from app.agent.deep import build_deep_agent
+from app.agent.deep import build_deep_agent, result_file
 from app.agent.deep import new_turn as deep_turn
 from app.agent.graph import build_graph, new_turn
 from app.agent.memory import EXAMPLES_NS
@@ -497,6 +497,45 @@ async def test_deep_agent_files_survive_the_turn_but_per_turn_fields_reset(make_
     result = await ask(graph, deep_turn("And now?"), second)
     assert "result_1.json" in result["files"]
     assert result["rows"] is None and result["trace"][0]["ok"] is False  # missing file
+
+
+async def test_deep_agent_delegates_two_questions_in_one_step():
+    """Parallel `task` calls: both results are kept, in their own files."""
+    g, pg = "How many films are rated G?", "How many films are rated PG?"
+    both = AIMessage(
+        "",
+        tool_calls=[
+            {"name": "task", "args": {"description": q, "subagent": "sql_analyst"}, "id": i}
+            for i, q in (("1", g), ("2", pg))
+        ],
+    )
+    count_pg = COUNT_G.replace("'G'", "'PG'")
+    model = PerQuestion(
+        messages=iter([]),
+        scripts={
+            "G vs PG?": [both, AIMessage("178 G films and 194 PG films.")],
+            g: [tool_call("run_sql", {"sql": COUNT_G}, "a"), AIMessage("178.")],
+            pg: [tool_call("run_sql", {"sql": count_pg}, "b"), AIMessage("194.")],
+        },
+    )
+    result = await ask(build_deep_agent(InMemorySaver()), deep_turn("G vs PG?"), model)
+    assert result["messages"][-1].text == "178 G films and 194 PG films."
+    saved = {name: json.loads(content)["rows"] for name, content in result["files"].items()}
+    assert saved == {"result_1.json": [{"n": 178}], "result_2.json": [{"n": 194}]}
+    # The table and its SQL belong together: both are the last call's.
+    assert result["rows"] == [{"n": 194}] and "'PG'" in result["sql"]
+    tools = [t["tool"] for t in result["trace"]]
+    assert tools == ["task:sql_analyst", "run_sql", "task:sql_analyst", "run_sql"]
+
+
+def test_result_files_are_never_overwritten():
+    """A parallel call without rows leaves a gap; the next file goes after the highest number."""
+    calls = [{"name": "task", "args": {}, "id": i} for i in ("a", "b")]
+    state = {
+        "files": {"result_2.json": "", "note.md": ""},
+        "messages": [AIMessage("", tool_calls=calls)],
+    }
+    assert [result_file(state, i) for i in ("a", "b")] == ["result_3.json", "result_4.json"]
 
 
 async def test_deep_agent_answer_is_checked(make_model):
